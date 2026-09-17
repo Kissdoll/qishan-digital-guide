@@ -25,19 +25,49 @@ assets/live2d/
 ```bash
 cd assets/live2d
 
-# PIXI.js 6.x —— **必须是 6.x，不能是 7.x**
-curl -L -o pixi.min.js \
-  https://unpkg.com/pixi.js@6.5.10/dist/pixi.min.js
-
 # pixi-live2d-display 0.4.0 的 cubism4 构建
-curl -L -o pixi-live2d-display.min.js \
-  https://unpkg.com/pixi-live2d-display@0.4.0/dist/cubism4.min.js
+curl -sL -o pixi-live2d-display.min.js \
+  https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4/dist/cubism4.min.js
+
+# PIXI.js 6.x —— **必须是 6.x，不能是 7.x**
+curl -sL -o pixi.min.js \
+  https://cdn.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js
 ```
+
+**注意 PIXI 的路径里那个 `browser/`。** 这是 2026-09-18 实测确认的坑，
+不写清楚会浪费很多时间：
+
+| 路径 | 结果 |
+|---|---|
+| `pixi.js@6.5.10/dist/pixi.min.js` | ❌ 不存在。npmmirror 和 jsdelivr **都**报 NOT_FOUND |
+| `pixi.js@6.5.10/dist/pixi.js` | ❌ 不存在 |
+| `pixi.js@6.5.10/dist/pixi.mjs` | ❌ 不存在 |
+| `pixi.js@6.5.10`（让 CDN 自己挑入口） | ⚠️ 下得到，但拿到的是 **CommonJS**（满屏 `require`/`exports`），浏览器 `<script>` 执行不了 |
+| `pixi.js@6.5.10/dist/browser/pixi.min.js` | ✅ **这个才对**，460 KB，`var PIXI=function(t){...}` |
+
+真实目录结构（`https://data.jsdelivr.com/v1/packages/npm/pixi.js@6.5.10` 的清单）
+只有两处 min 构建：`dist/cjs/pixi.min.js`（CommonJS）和 `dist/browser/pixi.min.js`（浏览器）。
+**`dist/` 下没有 `pixi.min.js`**，所以凭直觉写的那个路径一定 404。
+
+拿不准的时候别猜路径，直接问 CDN 要清单：
+
+```cmd
+curl -s -o "%TEMP%\pixi_files.json" "https://data.jsdelivr.com/v1/packages/npm/pixi.js@6.5.10"
+```
+
+**另一个坑：`pixi-live2d-display` 不能从 npmmirror 下。** 回的是
+`[FORBIDDEN] "pixi-live2d-display" is not allow to unpkg files` —— 它被
+npmmirror 的 unpkg 白名单明确禁止，换路径也没用，只能走 jsdelivr。而 `pixi.js`
+在两个镜像上都下得动，只是路径要对。
 
 **为什么锁 PIXI 6.x**：`pixi-live2d-display@0.4.0` 不兼容 PIXI 7 的 API。
 装错版本的表现是一片白屏，控制台报 `PIXI.Application is not a constructor`
 之类 —— 看起来特别像模型加载失败，很容易往模型那边查半天。页面里对这种情况
 做了专门的报错文案，但最好的办法还是别装错。
+
+**怎么确认下对了**：`pixi.min.js` 应该是 460 KB 上下，`pixi-live2d-display.min.js`
+约 120 KB。任何一个是**几十到一两百字节**，那都是报错文本而不是 JS —— 直接
+`type pixi.min.js` 看它写了什么，别当作成功。
 
 ## 2. Live2D Cubism Core 与示例模型（**必须你本人下载**）
 
