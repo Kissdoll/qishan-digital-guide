@@ -151,10 +151,17 @@ const CONFIG = {
    --------------------------------------------------------------------------- */
 
 // srcdoc 里的文档以**父页面 URL** 作 base，所以 /file=assets/... 能解析到
-// http://127.0.0.1:7861/...；单独用 file:// 打开时则要相对本文件。
+// http://127.0.0.1:7861/...；单独打开时则要相对本文件。
 // 一个开关同时兼容两种跑法。
 const IN_SRCDOC = window.location.href === 'about:srcdoc';
-const ASSET_BASE = IN_SRCDOC ? '/file=assets/live2d/' : './';
+
+// 独立模式的基准路径是 './live2d/' 而不是 './' —— 本文件叫
+// assets/live2d.html，和 assets/live2d/ 这个**目录**是兄弟关系，不是子关系。
+// 写成 './' 会让请求落到 /assets/live2dcubismcore.min.js（少一层），
+// 服务器回 404、页面上什么都不显示。这个坑踩过一次，别再改回去。
+// 独立模式建议走 HTTP 而不是 file://：Chrome 禁止 file:// 页面用 fetch/XHR
+// 读本地文件，模型（.model3.json / .moc3 / 贴图）就是这么加载的。
+const ASSET_BASE = IN_SRCDOC ? '/file=assets/live2d/' : './live2d/';
 
 const $ = id => document.getElementById(id);
 
