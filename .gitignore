@@ -186,10 +186,13 @@ assets/*
 # 是 Live2D 专有但明确列在「可再分发代码」里。跟 leaflet.js 一样进版本库 ——
 # 否则新克隆跑不起来，而它们的获取方式（Cubism SDK 要注册账号并同意许可）
 # 不适合写进自动化脚本。
-# LICENSE-Live2D.txt 必须一起进来：Cubism Core 允许随作品分发的前提就是保留许可声明。
+# 两个许可文件都必须一起进来：Cubism Core 允许随作品分发的前提就是保留许可声明。
+#   LICENSE-Live2D.txt      Live2D Proprietary Software License（管 Core 那个二进制）
+#   LICENSE-Live2D-SDK.txt  Cubism SDK Release License（管 Samples 里的示例模型）
+# 用通配符是为了将来 SDK 加新许可文件时不用再改这里。
 !assets/live2d/
 !assets/live2d/*.js
-!assets/live2d/LICENSE-Live2D.txt
+!assets/live2d/LICENSE-Live2D*.txt
 !assets/live2d/README-依赖获取.md
 
 # 天地图 key。scenic_map.html 里的 TK 是个空占位，真值由 app_sadtalker.py 的
