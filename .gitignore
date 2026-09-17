@@ -192,6 +192,13 @@ assets/*
 !assets/live2d/LICENSE-Live2D.txt
 !assets/live2d/README-依赖获取.md
 
+# 天地图 key。scenic_map.html 里的 TK 是个空占位，真值由 app_sadtalker.py 的
+# _build_scenic_map_html() 从环境变量 TIANDITU_TK 或这个文件读出来注入。
+# 之所以不写进 html：写进去就必然进 git 历史，而本仓库 origin 指向公开的
+# OpenTalker/SadTalker，一旦换成自己的仓库并 push 就公开了，之后删也还在旧提交里。
+# 换机器/新克隆时把这个文件拷过去（或在系统里 setx TIANDITU_TK "..."）即可。
+assets/scenic_map.key
+
 # 模型文件不进库：示例模型（Hiyori 等）是 Live2D 的素材、十几 MB 二进制，
 # 而且它只是把管线跑通的占位物 —— 比赛提交前会被自制模型换掉，没必要让
 # 一个迟早要删的东西占着版本历史。获取方式见 assets/live2d/README-依赖获取.md。

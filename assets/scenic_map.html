@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>灵山胜境 · 景区地图</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    /* 颜色必须显式写在 iframe 文档里：外层的 .prose * 规则穿不进 iframe，
+       不写的话深色主题下滚动条和表单控件会变成黑的 */
+    color: #23301f; background: #f5f7f5;
+    display: flex;
+  }
+
+  /* ---------- 左侧栏 ---------- */
+  #side {
+    width: 268px; flex: 0 0 268px; height: 100%;
+    display: flex; flex-direction: column;
+    background: #fff; border-right: 1px solid #e2e8e0;
+  }
+  #side h1 { font-size: 16px; margin: 0; padding: 16px 16px 4px; font-weight: 600; letter-spacing: .5px; }
+  #side .sub { font-size: 12px; color: #7d8a78; padding: 0 16px 12px; }
+
+  .seg { display: flex; gap: 6px; padding: 0 12px 12px; }
+  .seg button {
+    flex: 1; padding: 8px 4px; font-size: 12.5px; cursor: pointer;
+    border: 1px solid #d6ded4; background: #fff; color: #4a5a45;
+    border-radius: 6px; font-family: inherit; transition: .15s;
+  }
+  .seg button:hover { border-color: #9bb08f; }
+  .seg button.on { background: #2f7d4f; border-color: #2f7d4f; color: #fff; }
+
+  #list { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  .item {
+    padding: 9px 10px; border-radius: 6px; cursor: pointer;
+    font-size: 13px; display: flex; align-items: center; gap: 9px; transition: background .12s;
+  }
+  .item:hover { background: #eef4ec; }
+  .item.on { background: #e3efe2; }
+  .item .dot {
+    width: 21px; height: 21px; flex: 0 0 21px; border-radius: 50%;
+    background: #2f7d4f; color: #fff; font-size: 11.5px;
+    display: flex; align-items: center; justify-content: center; font-weight: 600;
+  }
+  .item.pending .dot { background: #b6bfb3; }
+  .item.pending { color: #93a08e; }
+  .item .meta { font-size: 11px; color: #9aa695; margin-top: 1px; }
+  .item .cal { margin-left: auto; font-size: 10px; color: #2f7d4f; }
+
+  /* ---------- 标定 ---------- */
+  #ops { border-top: 1px solid #e2e8e0; padding: 10px 12px; }
+  #calBtn {
+    width: 100%; padding: 8px; font-size: 12.5px; cursor: pointer;
+    border: 1px solid #d6ded4; background: #fff; color: #4a5a45;
+    border-radius: 6px; font-family: inherit;
+  }
+  #calBtn.on { background: #c0392b; border-color: #c0392b; color: #fff; }
+  #calOut {
+    display: none; margin-top: 8px; font-size: 11px;
+    background: #f7f9f6; border: 1px solid #e2e8e0; border-radius: 6px;
+    padding: 8px; max-height: 230px; overflow: auto; line-height: 1.55;
+  }
+  #calOut.show { display: block; }
+  #calOut .hint { color: #7d8a78; }
+  #calOut .cur { color: #c0392b; font-weight: 600; }
+  #calOut pre {
+    margin: 6px 0 0; white-space: pre-wrap; word-break: break-all;
+    font-size: 10.5px; color: #2f7d4f; font-family: Consolas, monospace;
+  }
+  #calOut button {
+    margin: 6px 6px 0 0; padding: 4px 10px; font-size: 11px; cursor: pointer;
+    border: 1px solid #2f7d4f; background: #fff; color: #2f7d4f;
+    border-radius: 4px; font-family: inherit;
+  }
+  #calOut button.solid { background: #2f7d4f; color: #fff; }
+
+  /* ---------- 地图 ---------- */
+  #mapwrap { flex: 1; position: relative; height: 100%; }
+  #map { position: absolute; inset: 0; background: #e8ede6; }
+
+  #banner {
+    position: absolute; left: 50%; top: 14px; transform: translateX(-50%);
+    z-index: 900; display: none; align-items: center; gap: 10px;
+    background: #fff4e5; border: 1px solid #f0c78a; color: #7a5410;
+    padding: 8px 14px; border-radius: 8px; font-size: 12.5px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.09); max-width: 82%;
+  }
+  #banner.show { display: flex; }
+  #banner button {
+    border: 1px solid #d9a95c; background: #fff; color: #7a5410;
+    padding: 4px 10px; border-radius: 5px; cursor: pointer;
+    font-size: 12px; white-space: nowrap; font-family: inherit;
+  }
+
+  /* 自定义标记：不用 Leaflet 默认图钉，省掉 marker-icon.png 依赖 */
+  .pin {
+    background: #2f7d4f; color: #fff; border-radius: 50% 50% 50% 4px;
+    width: 27px; height: 27px; display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 600; border: 2px solid #fff;
+    box-shadow: 0 1px 5px rgba(0,0,0,.35); transform: rotate(-45deg);
+  }
+  .pin span { transform: rotate(45deg); }
+  .pin.pending { background: #b6bfb3; }
+  .pin.pulse { animation: pulse 1.1s ease-in-out 3; }
+  @keyframes pulse {
+    0%,100% { box-shadow: 0 1px 5px rgba(0,0,0,.35); }
+    50% { box-shadow: 0 0 0 13px rgba(47,125,79,.28); }
+  }
+
+  .leaflet-popup-content { margin: 12px 14px; font-size: 13px; }
+  .leaflet-popup-content b { color: #2f7d4f; font-size: 14px; }
+  .leaflet-popup-content p { margin: 6px 0 0; color: #5b6a56; line-height: 1.6; }
+
+  /* ---------- 照片：列表缩略图 ---------- */
+  .item .thumb {
+    width: 30px; height: 30px; flex: 0 0 30px; border-radius: 5px;
+    object-fit: cover; background: #e8ede6; display: block;
+  }
+
+  /* ---------- 照片：弹窗大图 ---------- */
+  .leaflet-popup-content img.popimg {
+    width: 216px; height: auto; border-radius: 6px; margin: 8px 0 2px;
+    display: block; background: #e8ede6;
+  }
+  .leaflet-popup-content .nopic {
+    margin: 8px 0 2px; padding: 14px 10px; border-radius: 6px;
+    background: #f2f5f1; color: #93a08e; font-size: 12px; text-align: center;
+  }
+
+  /* ---------- 景点图册 ---------- */
+  #galBtn {
+    width: 100%; padding: 8px; font-size: 12.5px; cursor: pointer; margin-bottom: 8px;
+    border: 1px solid #d6ded4; background: #fff; color: #4a5a45;
+    border-radius: 6px; font-family: inherit;
+  }
+  #galBtn:hover { border-color: #9bb08f; background: #f4f8f2; }
+
+  #gallery {
+    position: absolute; inset: 0; z-index: 950; display: none;
+    flex-direction: column; background: #f5f7f5;
+  }
+  #gallery.show { display: flex; }
+  #gHead {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+    padding: 11px 16px; background: #fff; border-bottom: 1px solid #e2e8e0;
+    font-size: 13.5px; color: #23301f;
+  }
+  #gHead b { color: #2f7d4f; }
+  #gHead .tip { font-size: 11.5px; color: #9aa695; }
+  #gClose {
+    margin-left: auto; padding: 5px 14px; font-size: 12.5px; cursor: pointer;
+    border: 1px solid #d6ded4; background: #fff; color: #4a5a45;
+    border-radius: 6px; font-family: inherit;
+  }
+  #gClose:hover { border-color: #9bb08f; }
+  #gGrid {
+    flex: 1; overflow-y: auto; padding: 14px;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 12px;
+    align-content: start;
+  }
+  .card {
+    background: #fff; border: 1px solid #e2e8e0; border-radius: 8px;
+    overflow: hidden; cursor: pointer; transition: .15s;
+  }
+  .card:hover { border-color: #9bb08f; box-shadow: 0 3px 12px rgba(47,125,79,.12); }
+  .card img { width: 100%; height: 118px; object-fit: cover; display: block; background: #e8ede6; }
+  .card .nopic { height: 118px; display: flex; align-items: center; justify-content: center;
+                 background: #f2f5f1; color: #a8b3a4; font-size: 12px; }
+  .card .body { padding: 8px 10px 10px; }
+  .card .nm { font-size: 13px; font-weight: 600; color: #23301f; }
+  .card .num {
+    display: inline-block; min-width: 17px; height: 17px; line-height: 17px; text-align: center;
+    background: #2f7d4f; color: #fff; border-radius: 9px;
+    font-size: 10.5px; font-weight: 600; margin-right: 5px; vertical-align: 1px;
+  }
+  .card .num.pending { background: #b6bfb3; }
+  .card .ds {
+    margin-top: 5px; font-size: 11.5px; color: #7d8a78; line-height: 1.55;
+    display: -webkit-box; line-clamp: 3; -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical; overflow: hidden;
+  }
+</style>
+</head>
+<body>
+
+<div id="side">
+  <h1>灵山胜境 · 景区地图</h1>
+  <div class="sub">点击景点查看介绍</div>
+
+  <div class="seg">
+    <button id="btnGeo">真实地图</button>
+    <button id="btnGuide" class="on">景区导览图</button>
+  </div>
+
+  <div id="list"></div>
+
+  <div id="ops">
+    <button id="galBtn">查看景点图册</button>
+    <button id="calBtn">坐标标定模式</button>
+    <div id="calOut"></div>
+  </div>
+</div>
+
+<div id="mapwrap">
+  <div id="map"></div>
+  <div id="banner">
+    <span id="bannerText"></span>
+    <button id="bannerBtn">切到导览图</button>
+  </div>
+
+  <div id="gallery">
+    <div id="gHead">
+      <span>景点图册 · 共 <b id="gCount">0</b> 处</span>
+      <span class="tip">点任意一张，地图会定位过去</span>
+      <button id="gClose">关闭</button>
+    </div>
+    <div id="gGrid"></div>
+  </div>
+</div>
+
+<script>
+/* ===========================================================================
+   配置块 —— 你要改的东西基本都在这里
+   =========================================================================== */
+const CONFIG = {
+  // 天地图 key（32 位十六进制）。申请：https://www.tianditu.gov.cn/
+  // 个人开发者 → 实名认证 → 创建应用时选「浏览器端」→ 域名白名单【留空】
+  // 留空即可正常运行；填了白名单反而可能因为 iframe 场景的 Referer 问题被拒 403
+  //
+  // key 值本身不写在这里 —— 写死就等于永久留在 git 历史里，而本仓库的 origin
+  // 指向公开的 OpenTalker/SadTalker，一旦换成自己的仓库并 push 就公开了。
+  // 运行时由 app_sadtalker.py 的 _build_scenic_map_html() 从环境变量 TIANDITU_TK
+  // 或 assets/scenic_map.key（已 gitignore）读出，注入下面两个标记之间。
+  // 单独双击打开本文件调试时这里是空的，页面会提示「还没填天地图 key」。
+  /*__TIANDITU_TK_START__*/
+  TK: ''
+  /*__TIANDITU_TK_END__*/,
+
+  // 景区中心与缩放。MIN_ZOOM 是比赛合规用的：把最小缩放卡在园区尺度，
+  // 避免评委把地图缩到能看见省界/国界的层级（软件杯对地图有明确合规要求）
+  CENTER: [31.4294, 120.0980],
+  ZOOM: 16,
+  MIN_ZOOM: 14,
+  MAX_ZOOM: 18,
+
+  // 导览图。GUIDE_SIZE 是图的像素尺寸 [宽, 高]，换图时必须同步改这里 ——
+  // 改错了所有像素坐标会整体偏移，而且不会报任何错，只是图钉全错位。
+  // 现用图：正面朝北的手绘 citywalk 导览图（854×1510）。
+  GUIDE_SIZE: [854, 1510],
+
+  // 问答联动：游客问到大佛就把地图定位过去。失败自动静默降级
+  LINK_TO_CHAT: true,
+  CHAT_ELEM_ID: 'main-chatbot'
+};
+
+/* 景点表 —— 顺序即官方游览主轴，不是随便排的：
+   大照壁 → 五明桥 → 胜境门楼 → 洗心池 → 佛足坛 → 五智门 → 菩提大道 →
+   九龙灌浴 → 降魔浮雕 → 阿育王柱 → 天下第一掌 → 百子戏弥勒 → 祥符禅寺 →
+   灵山大佛，之后才是梵宫与坛城片区。左侧列表按这个顺序列，游客照着走就是一条完整动线。
+ *
+ *   geo  —— 真实经纬度 [纬度, 经度]，真实地图模式用
+ *   px   —— 导览图上的像素坐标 [x, y]，y 从【图片顶部】往下量，导览图模式用
+ *   img  —— 照片，相对 assets/ 的路径，如 'spots/lingshan_dafo.jpg'
+ *   三者都可以为 null：geo / px 在标定模式下点一下地图就记下来
+ *
+ *   ⚠️ 目前【只有「灵山大佛」的经纬度是查证过的】，其余全是 null，地图上不显示，
+ *   左侧列表里标成「未标定」。这是故意的 —— 之前那版按方位估过 7 个坐标，
+ *   后来核实发现「祥符禅寺在大佛北侧」这种明显错误，估的坐标会把图钉插到湖里去，
+ *   宁可不显示。用标定模式点一遍，或者让我用天地图 POI 接口批量查（需要服务端 key）。
+ *
+ *   ⚠️ 只有「祥符禅寺」没有照片（"灵山照片"里缺这一张），弹窗会走占位样式。
+ */
+const ATTRACTIONS = [
+  { name: '大照壁', num: 1, geo: null, px: [330, 1215], img: 'spots/dazhaobi.jpg',
+    desc: '又称「华夏第一壁」，长约 40 米、最高 8 米，赵朴初题字。面太湖一侧题「湖光万顷净琉璃」，是进景区最先看到的景观' },
+  { name: '五明桥', num: 2, geo: null, px: null, img: 'spots/wuming_qiao.jpg',
+    desc: '横跨玉带河的五座汉白玉桥，仿天安门前金水桥形制，象征佛教「五明」之学：声明、因明、内明、医方明、工巧明' },
+  { name: '胜境门楼', num: 3, geo: null, px: null, img: 'spots/shengjing_menlou.jpg',
+    desc: '景区正门，五门六柱牌楼式建筑，匾额「灵山胜境」。穿过此门即正式入园' },
+  { name: '洗心池', num: 4, geo: null, px: null, img: 'spots/xixin_chi.jpg',
+    desc: '入门第一池，寓意洗去尘心杂念。与佛足坛相连，先「洗心」再「洗足」，由外而内进入礼佛心境' },
+  { name: '佛足坛', num: 5, geo: null, px: null, img: 'spots/fozu_tan.jpg',
+    desc: '供奉佛祖双足印，被尊为「两足尊」。相传玄奘西行时曾临摹足迹带回中国，见足如见佛' },
+  { name: '五智门', num: 6, geo: null, px: [312, 1022], img: 'spots/wuzhi_men.jpg',
+    desc: '五门石牌坊，门上刻有布施、持戒、忍辱等佛门修行要义，是通往菩提大道的门户' },
+  { name: '菩提大道', num: 7, geo: null, px: null, img: 'spots/puti_dadao.jpg',
+    desc: '景区中轴林荫道，两侧古树参天，直通九龙灌浴与大佛，是最主要的朝圣步道' },
+  { name: '九龙灌浴', num: 8, geo: null, px: [355, 740], img: 'spots/jiulong_guanyu.jpg',
+    desc: '大型动态音乐喷泉，再现佛陀诞生时九龙吐水沐浴的盛景，每日定时表演多场' },
+  { name: '降魔浮雕', num: 9, geo: null, px: null, img: 'spots/xiangmo_fudiao.jpg',
+    desc: '大型铜雕，讲述佛陀在菩提树下降伏心魔、终成正觉的故事。佛陀触地的手势称「降魔印」' },
+  { name: '阿育王柱', num: 10, geo: null, px: null, img: 'spots/ayuwang_zhu.jpg',
+    desc: '整根花岗岩雕凿而成，高 16.9 米、重约 200 吨。柱顶四狮面向四方，寓意佛法远播' },
+  { name: '天下第一掌', num: 11, geo: null, px: [352, 570], img: 'spots/tianxia_diyizhang.jpg',
+    desc: '按灵山大佛右手 1:1 复制的铜掌，位于佛手广场，游客多在此「摸掌」祈福' },
+  { name: '百子戏弥勒', num: 12, geo: null, px: null, img: 'spots/baizi_ximile.jpg',
+    desc: '百名童子环绕弥勒的铜雕，造型生动，取多子多福、皆大欢喜之意' },
+  { name: '祥符禅寺', num: 13, geo: null, px: [388, 425], img: null,
+    desc: '千年古刹，始建于唐，玄奘法师弟子窥基开山，宋真宗赐名「祥符禅寺」' },
+  { name: '灵山大佛', num: 14, geo: [31.43205, 120.09151], px: [388, 205], img: 'spots/lingshan_dafo.jpg',
+    desc: '88 米高青铜立佛，国内最高的释迦牟尼立像。登 33 级台阶可「抱佛脚」祈福' },
+  { name: '灵山梵宫', num: 15, geo: null, px: [700, 610], img: 'spots/lingshan_fangong.jpg',
+    desc: '被称为「佛教艺术的卢浮宫」，东阳木雕、敦煌壁画、琉璃《华藏世界》等艺术珍品汇集' },
+  { name: '梵宫广场', num: 16, geo: null, px: null, img: 'spots/fangong_guangchang.jpg',
+    desc: '梵宫前的开阔广场，是大型佛教音乐演出《吉祥颂》的入场区' },
+  { name: '珍宝馆', num: 17, geo: null, px: null, img: 'spots/zhenbao_guan.jpg',
+    desc: '展出国内近百位国家级工艺美术大师的佛教艺术精品' },
+  { name: '无尽意斋', num: 18, geo: null, px: null, img: 'spots/wujinyi_zhai.jpg',
+    desc: '景区内的素斋禅茶空间，供游客歇脚' },
+  { name: '香积厨', num: 19, geo: null, px: null, img: 'spots/xiangji_chu.jpg',
+    desc: '寺院斋堂，供应素斋。「香积」之名出自《维摩诘经》中的香积佛国' },
+  { name: '万佛殿', num: 20, geo: null, px: null, img: 'spots/wanfo_dian.jpg',
+    desc: '祥符禅寺内的殿堂，供奉万尊佛像' },
+  { name: '三圣殿', num: 21, geo: null, px: null, img: 'spots/sansheng_dian.jpg',
+    desc: '祥符禅寺内的殿堂，供礼佛诵经之用' },
+  { name: '八角井', num: 22, geo: null, px: null, img: 'spots/bajiao_jing.jpg',
+    desc: '景区保留的古井遗迹，八角石栏' },
+  { name: '六角井', num: 23, geo: null, px: null, img: 'spots/liujiao_jing.jpg',
+    desc: '景区保留的古井遗迹，六角石栏' },
+  { name: '佛教文化博览馆', num: 24, geo: null, px: null, img: 'spots/fojiao_bolan_guan.jpg',
+    desc: '系统展示佛教传播历程与佛教文化，帮助游客理解灵山的千年因缘' },
+  { name: '五印坛城', num: 25, geo: null, px: [645, 975], img: 'spots/wuyin_tancheng.jpg',
+    desc: '矗立于香水海中的藏式建筑，高 31.55 米共六层，展示藏传佛教文化，可转玛尼经筒、点酥油灯' },
+  { name: '转经廊', num: 26, geo: null, px: null, img: 'spots/zhuanjing_lang.jpg',
+    desc: '环绕五印坛城的转经道，廊内设转经筒，是藏传佛教的专用法器' },
+  { name: '曼飞龙塔', num: 27, geo: null, px: null, img: 'spots/manfeilong_ta.jpg',
+    desc: '南传佛教代表建筑，白色群塔由一主塔八小塔组成，与梵宫、五印坛城共同象征三大语系佛教在灵山汇聚' },
+  { name: '照心林', num: 28, geo: null, px: null, img: 'spots/zhaoxin_lin.jpg',
+    desc: '林间步道，竹木掩映，是景区里安静的散步去处' },
+  { name: '十方林', num: 29, geo: null, px: null, img: 'spots/shifang_lin.jpg',
+    desc: '景区内的林间区域，取佛教「十方」之意' },
+  { name: '灵山精舍', num: 30, geo: null, px: null, img: 'spots/lingshan_jingshe.jpg',
+    desc: '禅修主题住宿，可随早课体验寺院生活，供应素斋' }
+];
+
+/* 景点关键词表 —— 由 app_sadtalker.py 在嵌入时用 src/utils/recommendation.py
+   的 ATTRACTION_KEYWORDS 整段替换掉，保证全项目只有一份词表，不会走样。
+   下面这份副本【只在单独双击本文件调试时】生效。 */
+/*__AKW_START__*/
+const ATTRACTION_KEYWORDS = {
+  "灵山大佛": ["灵山大佛", "大佛", "佛像", "青铜佛", "抱佛脚"],
+  "灵山梵宫": ["梵宫", "卢浮宫", "佛教艺术", "吉祥颂", "琉璃", "木雕", "敦煌壁画"],
+  "九龙灌浴": ["九龙灌浴", "灌浴", "太子像", "佛陀诞生", "喷泉"],
+  "五印坛城": ["五印坛城", "坛城", "藏传", "转经", "曼茶罗", "经筒"],
+  "祥符禅寺": ["祥符禅寺", "禅寺", "古刹", "玄奘", "古井", "银杏", "撞钟"],
+  "佛手广场": ["佛手", "天下第一掌", "摸掌", "百子戏弥勒", "弥勒"],
+  "曼飞龙塔": ["曼飞龙塔", "傣族", "飞龙塔"],
+  "灵山精舍": ["精舍", "禅意", "素斋", "早课"]
+};
+/*__AKW_END__*/
+
+/* ===========================================================================
+   以下为实现，通常不需要改
+   =========================================================================== */
+
+const TDT_SUBDOMAINS = ['0', '1', '2', '3', '4', '5', '6', '7'];
+const CALIB_KEY = 'lsmap_calib_v1';
+
+// srcdoc 里的文档以父页面 URL 作 base，所以根相对路径能解析到
+// http://127.0.0.1:7861/file=...；单独用 file:// 打开时则要相对本文件。
+// 靠这个开关同时兼容两种跑法，不用改代码。
+const IN_SRCDOC = window.location.href === 'about:srcdoc';
+const ASSET_BASE = IN_SRCDOC ? '/file=assets/' : './';
+const GUIDE_IMAGE = ASSET_BASE + 'scenic_map.png';
+
+let map = null;
+let layerGroup = null;
+let markers = [];
+// 默认开导览图而不是真实地图：导览图现在有 8 个景点坐标、真实地图只有 1 个
+// （其余经纬度还没标），而且导览图是本机提供的、断网也能显示，第一印象更稳。
+// 想改回真实地图：这里改成 'geo'，再把上面 btnGeo 的 class 加上 on、btnGuide 去掉。
+let mode = 'guide';
+let calibrating = false;
+let calTarget = null;        // 标定模式下当前瞄准的景点名
+let lastFocus = '';          // 已定位过的景点，避免重复触发
+
+const $ = id => document.getElementById(id);
+
+/* ---------- 标定结果持久化 ---------- */
+/* iframe 一刷新状态就没了，而用户要连着标 8 个景点。所以存 localStorage。
+   srcdoc 继承父页面 origin，所以能正常存取；单独 file:// 打开时 origin 是
+   opaque，localStorage 会抛异常 —— 全部包在 try/catch 里。 */
+function loadCalib() {
+  try { return JSON.parse(localStorage.getItem(CALIB_KEY) || '{}') || {}; }
+  catch (e) { return {}; }
+}
+function saveCalib(obj) {
+  try { localStorage.setItem(CALIB_KEY, JSON.stringify(obj)); return true; }
+  catch (e) { return false; }
+}
+
+// 把标定结果覆盖到 ATTRACTIONS 上
+(function applyCalib() {
+  const c = loadCalib();
+  ATTRACTIONS.forEach(a => {
+    const saved = c[a.name];
+    if (!saved) return;
+    if (saved.geo) a.geo = saved.geo;
+    if (saved.px) a.px = saved.px;
+  });
+})();
+
+/* ---------- 底图 ---------- */
+
+// 天地图 WMTS 栅格瓦片。返回 null 表示没填 key，调用方据此降级。
+function tdtLayer(layerName) {
+  if (!CONFIG.TK) return null;
+  return L.tileLayer(
+    'https://t{s}.tianditu.gov.cn/' + layerName + '_w/wmts' +
+    '?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0' +
+    '&LAYER=' + layerName + '&STYLE=default&TILEMATRIXSET=w' +
+    '&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}' +
+    '&tk=' + CONFIG.TK,
+    { subdomains: TDT_SUBDOMAINS, maxZoom: CONFIG.MAX_ZOOM, attribution: '© 天地图' }
+  );
+}
+
+function clearLayers() {
+  if (layerGroup) { map.removeLayer(layerGroup); layerGroup = null; }
+}
+
+function buildBaseLayer() {
+  clearLayers();
+
+  if (mode === 'geo') {
+    const vec = tdtLayer('vec');    // 矢量底图
+    const cva = tdtLayer('cva');    // 中文注记，必须叠在底图之上
+    if (!vec) { showBanner('还没填天地图 key —— 打开本文件顶部 CONFIG.TK 填进去即可', true); return; }
+
+    layerGroup = L.layerGroup([vec, cva]).addTo(map);
+
+    let failed = false;
+    const onErr = () => {
+      if (failed) return;
+      failed = true;
+      showBanner('地图瓦片加载失败 —— 可能没联网，或天地图 key 未生效', true);
+    };
+    vec.on('tileerror', onErr);
+    cva.on('tileerror', onErr);
+    return;
+  }
+
+  // 导览图模式：把图当底图铺在 CRS.Simple 上。图由本机 Gradio 服务器提供，
+  // 所以这一层不需要联网。
+  const w = CONFIG.GUIDE_SIZE[0], h = CONFIG.GUIDE_SIZE[1];
+  // attribution 照《地图管理条例》的署名要求挂上去。图本身就是手绘导览图，
+  // 属于第十五条第二款豁免审图的「景区图」，但来源该写还得写。
+  const overlay = L.imageOverlay(GUIDE_IMAGE, [[0, 0], [h, w]],
+                                 { attribution: '导览图 © 无锡·灵山胜境' });
+  layerGroup = L.layerGroup([overlay]).addTo(map);
+
+  let imgFailed = false;
+  overlay.on('error', () => {
+    if (imgFailed) return;
+    imgFailed = true;
+    showBanner('找不到导览图 assets/scenic_map.png —— 拿到图后放进 assets/ 目录即可', false);
+  });
+  map.fitBounds([[0, 0], [h, w]]);
+}
+
+/* ---------- 标记 ---------- */
+
+// 导览图用 [x, y(自上而下)]，而 CRS.Simple 的纬度是自下而上的，这里翻一下。
+// 只在这一处换算，别在别的地方再翻一次。
+function latLngOf(a) {
+  if (mode === 'geo') return a.geo;
+  if (!a.px) return null;
+  return [CONFIG.GUIDE_SIZE[1] - a.px[1], a.px[0]];
+}
+
+function pinIcon(a, dim) {
+  return L.divIcon({
+    className: '',
+    html: '<div class="pin' + (dim ? ' pending' : '') + '" id="pin-' + a.num + '"><span>' + a.num + '</span></div>',
+    iconSize: [27, 27], iconAnchor: [13, 27], popupAnchor: [0, -26]
+  });
+}
+
+// 照片完整 URL。ASSET_BASE 在 iframe 里是 '/file=assets/'，单独打开时是 './'，
+// 所以 a.img 一律写成相对 assets/ 的路径（'spots/xxx.jpg'），两种跑法都对。
+function imgSrc(a) { return a.img ? ASSET_BASE + a.img : null; }
+
+// 弹窗内容。照片在 popup 打开时才插进 DOM，所以 30 张图不会在页面加载时一起拉。
+function popupHtml(a) {
+  const src = imgSrc(a);
+  const pic = src
+    ? '<img class="popimg" src="' + src + '" alt="' + a.name + '" onerror="this.style.display=\'none\'">'
+    : '<div class="nopic">暂无照片</div>';
+  return '<b>' + a.name + '</b>' + pic + '<p>' + a.desc + '</p>';
+}
+
+function renderMarkers() {
+  markers.forEach(m => map.removeLayer(m));
+  markers = [];
+
+  ATTRACTIONS.forEach(a => {
+    const ll = latLngOf(a);
+    if (!ll) return;
+    const m = L.marker(ll, { icon: pinIcon(a, !a.geo && !a.px) })
+      .addTo(map)
+      .bindPopup(popupHtml(a), { maxWidth: 250, minWidth: 250 });
+    m.on('click', () => highlight(a.name));
+    markers.push(m);
+  });
+}
+
+function renderList() {
+  $('list').innerHTML = ATTRACTIONS.map(a => {
+    const has = !!latLngOf(a);
+    const src = imgSrc(a);
+    const thumb = src
+      ? '<img class="thumb" src="' + src + '" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">'
+      : '<div class="thumb"></div>';
+    return '<div class="item' + (has ? '' : ' pending') + (calTarget === a.name ? ' on' : '') +
+             '" data-name="' + a.name + '">' +
+             thumb +
+             '<div><div>' + a.name + '</div>' +
+             (has ? '' : '<div class="meta">未标定</div>') + '</div>' +
+             (calibrating && calTarget === a.name ? '<div class="cal">← 点地图</div>' : '') +
+           '</div>';
+  }).join('');
+
+  $('list').querySelectorAll('.item').forEach(el => {
+    el.onclick = () => {
+      if (calibrating) setCalTarget(el.dataset.name);
+      else focusOn(el.dataset.name);
+    };
+  });
+}
+
+function highlight(name) {
+  $('list').querySelectorAll('.item').forEach(el => {
+    el.classList.toggle('on', el.dataset.name === name);
+  });
+}
+
+function focusOn(name, silent) {
+  const a = ATTRACTIONS.find(x => x.name === name);
+  if (!a) return;
+  const ll = latLngOf(a);
+  if (!ll) {
+    // 没坐标就老实说没坐标，不做假动作（比如飞到一个瞎猜的位置）。
+    // silent 是问答联动传进来的 —— 那时不该弹提示条打扰对话。
+    if (!silent) {
+      showBanner('「' + a.name + '」还没有坐标。点左下角「坐标标定模式」，' +
+                 '在图上点一下它的位置就能定位了。', false);
+    }
+    return;
+  }
+
+  highlight(name);
+
+  if (mode === 'geo') {
+    map.flyTo(ll, Math.max(map.getZoom(), 17), { duration: .7 });
+  } else {
+    map.panTo(ll, { animate: true, duration: .7 });   // 导览图是像素坐标系，别动缩放
+  }
+
+  const pin = document.getElementById('pin-' + a.num);
+  if (pin) {
+    pin.classList.remove('pulse');
+    void pin.offsetWidth;       // 强制重排，让动画能重复触发
+    pin.classList.add('pulse');
+  }
+
+  if (!silent) {
+    const m = markers.find(mk => {
+      const p = mk.getLatLng();
+      return Math.abs(p.lat - ll[0]) < 1e-9 && Math.abs(p.lng - ll[1]) < 1e-9;
+    });
+    if (m) m.openPopup();
+  }
+}
+
+/* ---------- 景点图册 ----------
+   30 个景点一屏铺开，比在 268px 的侧栏里挤缩略图好用得多。图册是覆盖在
+   地图上的一层，不是第三种 mode —— mode 只管底图坐标系，图册跟坐标系无关，
+   混进去会让 switchMode 里那套「重建地图」的逻辑变得没必要的复杂。 */
+function renderGallery() {
+  $('gCount').textContent = ATTRACTIONS.length;
+
+  $('gGrid').innerHTML = ATTRACTIONS.map(a => {
+    const src = imgSrc(a);
+    // 图挂了就只剩 CSS 给的灰底，不弹破图图标
+    const pic = src
+      ? '<img src="' + src + '" alt="' + a.name + '" loading="lazy" onerror="this.style.display=\'none\'">'
+      : '<div class="nopic">暂无照片</div>';
+    const placed = !!latLngOf(a);
+    return '<div class="card" data-name="' + a.name + '">' + pic +
+             '<div class="body">' +
+               '<div class="nm"><span class="num' + (placed ? '' : ' pending') + '">' +
+                 a.num + '</span>' + a.name + '</div>' +
+               '<div class="ds">' + a.desc + '</div>' +
+             '</div></div>';
+  }).join('');
+
+  $('gGrid').querySelectorAll('.card').forEach(el => {
+    el.onclick = () => { closeGallery(); focusOn(el.dataset.name); };
+  });
+}
+
+function openGallery() { renderGallery(); $('gallery').classList.add('show'); }
+function closeGallery() { $('gallery').classList.remove('show'); }
+
+/* ---------- 提示条 ---------- */
+
+function showBanner(text, offerGuide) {
+  $('bannerText').textContent = text;
+  $('bannerBtn').style.display = offerGuide ? '' : 'none';
+  $('banner').classList.add('show');
+}
+
+/* ---------- 模式切换 ---------- */
+
+function switchMode(next) {
+  if (next === mode) return;
+  mode = next;
+
+  $('btnGeo').classList.toggle('on', mode === 'geo');
+  $('btnGuide').classList.toggle('on', mode === 'guide');
+  $('banner').classList.remove('show');
+
+  // CRS 是建图时定的（真实地图 EPSG:3857，导览图 Simple），中途换不了，
+  // 只能把地图实例重建 —— Leaflet 不支持运行时改 CRS
+  map.remove();
+  map = createMap();
+  buildBaseLayer();
+  renderMarkers();
+  renderList();
+}
+
+function createMap() {
+  const opts = mode === 'geo'
+    ? { center: CONFIG.CENTER, zoom: CONFIG.ZOOM,
+        minZoom: CONFIG.MIN_ZOOM, maxZoom: CONFIG.MAX_ZOOM }
+    // 导览图只有 854px 宽，放太大就是把像素拉糊。maxZoom 1 已经是原始尺寸的 2 倍，
+    // 再往上没有任何细节可看，只会让游客以为图没加载清楚。
+    : { crs: L.CRS.Simple, minZoom: -2, maxZoom: 1, zoomSnap: 0.25 };
+
+  const m = L.map('map', opts);
+  m.on('click', onMapClick);
+  return m;
+}
+
+/* ---------- 地图尺寸看门狗 ----------
+   Gradio 用 display:none 隐藏整个 Tabs 容器，而且节点永远不销毁。所以这个
+   iframe 是在 0×0 的子树里创建的，Leaflet 会算出退化的尺寸；切到本页签时
+   也不会自动重算。requestAnimationFrame 在未渲染的子树里根本不触发，
+   所以只能靠 ResizeObserver + 定时兜底轮流调 invalidateSize。 */
+function startSizeWatchdog() {
+  const fix = () => {
+    if (!map) return;
+    const el = $('map');
+    if (el && el.offsetWidth > 0 && el.offsetHeight > 0) map.invalidateSize({ animate: false });
+  };
+
+  try {
+    new ResizeObserver(fix).observe(document.documentElement);
+  } catch (e) { /* 老浏览器没有 ResizeObserver，下面定时兜底 */ }
+
+  setInterval(fix, 500);
+}
+
+/* ---------- 标定模式 ---------- */
+
+function setCalTarget(name) {
+  calTarget = name;
+  renderList();
+  $('calOut').innerHTML =
+    '<div class="hint">当前标定：<span class="cur">' + name + '</span><br>' +
+    '在右边地图上点它所在的位置。</div>' + exportButtons();
+  bindExport();
+}
+
+function onMapClick(e) {
+  if (!calibrating || !calTarget) return;
+
+  const c = loadCalib();
+  c[calTarget] = c[calTarget] || { geo: null, px: null };
+
+  let snippet;
+  if (mode === 'geo') {
+    const la = +e.latlng.lat.toFixed(5), ln = +e.latlng.lng.toFixed(5);
+    c[calTarget].geo = [la, ln];
+    snippet = '"' + calTarget + '": geo [' + la + ', ' + ln + ']';
+  } else {
+    const x = Math.round(e.latlng.lng);
+    const y = Math.round(CONFIG.GUIDE_SIZE[1] - e.latlng.lat);   // 翻回「自上而下」
+    c[calTarget].px = [x, y];
+    snippet = '"' + calTarget + '": px [' + x + ', ' + y + ']';
+  }
+
+  const persisted = saveCalib(c);
+
+  // 立刻反映到地图上，方便确认点得对不对
+  const a = ATTRACTIONS.find(x => x.name === calTarget);
+  if (a) { if (mode === 'geo') a.geo = c[calTarget].geo; else a.px = c[calTarget].px; }
+
+  // 自动跳到下一个还没标的景点。30 个景点手工标一遍，如果不自动跳，
+  // 每标一个都要回左边列表里找下一个，标到第十个就会放弃。
+  const next = ATTRACTIONS.find(x => !latLngOf(x));
+  calTarget = next ? next.name : null;
+
+  renderMarkers();
+  renderList();
+
+  // 计数按「当前模式下有几个景点真的能显示」来算，而不是 localStorage 里有几条 ——
+  // 那个 store 是两个模式共用的，在导览图模式下按它算会把经纬度的条数也算进来
+  const placed = ATTRACTIONS.filter(x => latLngOf(x)).length;
+  $('calOut').innerHTML =
+    '<div class="hint">已记录 <span class="cur">' + placed + ' / ' + ATTRACTIONS.length + '</span> 个' +
+    (persisted ? '' : '（本机无法持久化，刷新会丢，请尽快导出）') + '</div>' +
+    '<pre>' + snippet + '</pre>' +
+    (calTarget
+      ? '<div class="hint">下一个：<span class="cur">' + calTarget + '</span> —— 直接在地图上点它的位置</div>'
+      : '<div class="hint">全部标完了，点「导出全部坐标」贴回文件即可。</div>') +
+    exportButtons();
+  bindExport();
+}
+
+// 找下一个未标定的景点。afterName 给当前景点名时从它之后开始找 —— 那是
+// 「跳过这个」用的：有些景点在导览图上根本画不出来（比如展示馆在室内），
+// 不给跳过就只能一直卡在它那里。绕回前面时排除掉刚跳过的那个，否则原地打转。
+function nextPending(afterName) {
+  const idx = afterName ? ATTRACTIONS.findIndex(a => a.name === afterName) : -1;
+  const pending = a => !latLngOf(a);
+  for (let i = idx + 1; i < ATTRACTIONS.length; i++) if (pending(ATTRACTIONS[i])) return ATTRACTIONS[i];
+  for (let i = 0; i <= idx && i < ATTRACTIONS.length; i++) {
+    if (i !== idx && pending(ATTRACTIONS[i])) return ATTRACTIONS[i];
+  }
+  return null;
+}
+
+function exportButtons() {
+  return '<button class="solid" id="calExp">导出全部坐标</button>' +
+         (calTarget ? '<button id="calSkip">跳过这个</button>' : '') +
+         '<button id="calClear">清空标定</button>';
+}
+
+function bindExport() {
+  const exp = $('calExp'), clr = $('calClear'), skp = $('calSkip');
+  if (skp) skp.onclick = () => {
+    const next = nextPending(calTarget);
+    if (!next) { $('calOut').innerHTML = '<div class="hint">没有其它待标定的景点了。</div>' + exportButtons(); bindExport(); return; }
+    setCalTarget(next.name);
+  };
+  if (exp) exp.onclick = () => {
+    const c = loadCalib();
+    // num 和 img 必须一起带上：这段是要整体贴回文件覆盖 ATTRACTIONS 的，
+    // 漏了 img 就会把 30 张照片的引用全删掉，而且不会有任何报错
+    const out = ATTRACTIONS.map(a => ({
+      name: a.name,
+      num: a.num,
+      geo: (c[a.name] && c[a.name].geo) || a.geo,
+      px: (c[a.name] && c[a.name].px) || a.px,
+      img: a.img || null,
+      desc: a.desc
+    }));
+    $('calOut').innerHTML =
+      '<div class="hint">把下面这段整体替换掉 <code>scenic_map.html</code> 里的 ' +
+      '<code>ATTRACTIONS</code> 数组即可：</div>' +
+      '<pre id="calAll">const ATTRACTIONS = ' + JSON.stringify(out, null, 1) + ';</pre>' +
+      '<button id="calCopy">复制</button>' + exportButtons();
+    $('calCopy').onclick = () => copy($('calAll').textContent, $('calCopy'));
+    bindExport();
+  };
+  if (clr) clr.onclick = () => {
+    saveCalib({});
+    $('calOut').innerHTML = '<div class="hint">已清空标定记录，刷新页面生效。</div>';
+  };
+}
+
+function copy(text, btn) {
+  try {
+    navigator.clipboard.writeText(text).then(
+      () => { btn.textContent = '已复制 ✓'; },
+      () => { btn.textContent = '请手动选中复制'; }
+    );
+  } catch (e) { btn.textContent = '请手动选中复制'; }
+}
+
+$('calBtn').onclick = () => {
+  calibrating = !calibrating;
+  $('calBtn').classList.toggle('on', calibrating);
+  $('calBtn').textContent = calibrating ? '标定中 —— 直接点地图' : '坐标标定模式';
+  $('calOut').classList.toggle('show', calibrating);
+
+  if (!calibrating) { calTarget = null; renderList(); return; }
+
+  // 进来就自动选中第一个待标定的，游客不用再回左边点一次
+  const first = nextPending(null);
+  calTarget = first ? first.name : null;
+  renderList();     // 必须在 calTarget 定好之后调，否则高亮不对
+  $('calOut').innerHTML =
+    '<div class="hint">导览图模式标像素坐标，真实地图模式标经纬度，两种各标各的、互不影响。<br>' +
+    (calTarget
+      ? '已选中待标定的景点，<span class="cur">直接在地图上点它的位置</span>，标完自动跳下一个。'
+      : '当前模式下所有景点都标完了。') + '<br>' +
+    '全部标完点「导出全部坐标」，把那段贴回本文件。</div>' +
+    exportButtons();
+  bindExport();
+};
+
+/* ---------- 问答联动 ----------
+   监听聊天框里【游客自己发的】消息（不是数字人的回答 —— 词表是按「游客问到了
+   哪个景点」建的），命中景点名就把地图定位过去。
+
+   用 MutationObserver 而不是定时轮询：同源可以直接观察父文档的节点，
+   事件驱动、闲时零开销，而且不受 display:none 影响（MutationObserver 走微任务，
+   跟渲染无关）。任何一步失败都只是地图不动，不影响对话。 */
+function startChatLink() {
+  if (!CONFIG.LINK_TO_CHAT) return;
+  if (window.top === window.self) return;      // file:// 独立调试，没有父页面
+
+  let doc;
+  try { doc = window.parent.document; } catch (e) { return; }
+
+  let host = null;
+  const attach = () => {
+    try {
+      const el = doc.getElementById(CONFIG.CHAT_ELEM_ID);
+      if (!el || el === host) return;
+      host = el;
+      new MutationObserver(checkLastUserMessage)
+        .observe(el, { subtree: true, childList: true, characterData: true });
+      checkLastUserMessage();
+    } catch (e) { /* 静默降级 */ }
+  };
+
+  attach();
+  setInterval(attach, 2000);   // 聊天框可能被重建，重挂一次；已挂上就直接返回
+}
+
+function checkLastUserMessage() {
+  try {
+    const doc = window.parent.document;
+    const root = doc.getElementById(CONFIG.CHAT_ELEM_ID);
+    if (!root) return;
+
+    // 游客消息：Gradio 4.44 的 ChatBot 给按钮打 data-testid="user"；
+    // 退路是 .message-row.user-row。取最后一条。
+    let nodes = root.querySelectorAll('[data-testid="user"]');
+    if (!nodes.length) nodes = root.querySelectorAll('.message-row.user-row');
+    if (!nodes.length) return;
+
+    const text = nodes[nodes.length - 1].textContent || '';
+    if (!text || text === lastFocus) return;
+
+    // 先按景点名本身匹配，再退回关键词表。名字匹配是「整串包含」，不是分词，
+    // 所以「灵山精舍」不会因为句子里有「灵山」而误命中 —— 关键词表只覆盖了
+    // 8 个主要景点，靠名字这条路，另外 22 个（阿育王柱、转经廊…）也才联动得起来。
+    const hit = ATTRACTIONS.find(a => {
+      if (text.includes(a.name)) return true;
+      const kws = ATTRACTION_KEYWORDS[a.name] || [];
+      return kws.some(k => text.includes(k));
+    });
+
+    if (hit && latLngOf(hit) && hit.name !== lastFocus) {
+      lastFocus = hit.name;
+      focusOn(hit.name, true);
+    }
+  } catch (e) { /* 跨文档读取失败（Gradio 换了 DOM）——静默降级 */ }
+}
+
+/* ---------- 加载 Leaflet ----------
+   不用 <script src="/file=..."> 直接引：Gradio 的 /file= 路由对 .js/.css 返回的是
+   application/octet-stream + Content-Disposition: attachment。Content-Disposition
+   只作用于「导航」，不拦子资源，所以 script 标签通常也能跑 —— 但那是在依赖浏览器的
+   宽容，而且 Gradio 万一哪天加上 nosniff 就会变成一个没有报错的白屏。
+   fetch 完全无视这两个头，所以嵌进 Gradio 时走 fetch；单独 file:// 打开时
+   （Chrome 禁止 file:// 上的 fetch）退回本目录的相对路径。 */
+function loadScript(url) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = url; s.onload = res; s.onerror = () => rej(new Error(url));
+    document.head.appendChild(s);
+  });
+}
+
+function loadCss(url) {
+  return new Promise((res, rej) => {
+    const l = document.createElement('link');
+    l.rel = 'stylesheet'; l.href = url; l.onload = res; l.onerror = () => rej(new Error(url));
+    document.head.appendChild(l);
+  });
+}
+
+async function loadLeaflet() {
+  if (IN_SRCDOC) {
+    // 同源，无跨域问题
+    try {
+      const css = await fetch(ASSET_BASE + 'leaflet.css').then(r => {
+        if (!r.ok) throw new Error(r.status); return r.text();
+      });
+      const style = document.createElement('style');
+      style.textContent = css;
+      document.head.appendChild(style);
+
+      const js = await fetch(ASSET_BASE + 'leaflet.js').then(r => {
+        if (!r.ok) throw new Error(r.status); return r.text();
+      });
+      // 间接 eval：(0, eval) 在【全局作用域】求值，Leaflet 的 UMD 包装
+      // 才能看到 this === window 并把 L 挂上去
+      (0, eval)(js);
+      return;
+    } catch (e) {
+      // 本地取不到就退回 CDN —— 断网时这条也会失败，页面给出提示
+    }
+  }
+
+  await loadCss(IN_SRCDOC
+    ? 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'
+    : 'leaflet.css');
+  await loadScript(IN_SRCDOC
+    ? 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'
+    : 'leaflet.js');
+}
+
+/* ---------- 启动 ---------- */
+
+$('btnGeo').onclick = () => switchMode('geo');
+$('btnGuide').onclick = () => switchMode('guide');
+$('bannerBtn').onclick = () => switchMode('guide');
+$('galBtn').onclick = openGallery;
+$('gClose').onclick = closeGallery;
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeGallery(); });
+
+loadLeaflet().then(() => {
+  map = createMap();
+  buildBaseLayer();
+  renderMarkers();
+  renderList();
+  startSizeWatchdog();
+  startChatLink();
+
+  // 默认定位到大佛，让地图一打开就有焦点
+  setTimeout(() => focusOn('灵山大佛', true), 350);
+}).catch(err => {
+  document.getElementById('map').innerHTML =
+    '<div style="padding:32px;color:#b71c1c;font-size:14px;line-height:1.8">' +
+    '地图组件加载失败：' + err.message + '<br><br>' +
+    '内嵌运行时说明 assets/leaflet.js 没取到（检查 assets/ 目录和 allowed_paths）；' +
+    '单独打开时说明同目录下没有 leaflet.js。</div>';
+});
+</script>
+</body>
+</html>

@@ -81,10 +81,55 @@ _SCENIC_MAP_HTML = os.path.join(_ASSETS_DIR, 'scenic_map.html')
 _L2D_HTML = os.path.join(_ASSETS_DIR, 'live2d.html')
 _L2D_MODELS_DIR = os.path.join(_ASSETS_DIR, 'live2d', 'models')
 
+_SCENIC_MAP_KEY = os.path.join(_ASSETS_DIR, 'scenic_map.key')
+
 _AKW_START = '/*__AKW_START__*/'
 _AKW_END = '/*__AKW_END__*/'
+_TK_START = '/*__TIANDITU_TK_START__*/'
+_TK_END = '/*__TIANDITU_TK_END__*/'
 _L2D_MODELS_START = '/*__L2D_MODELS_START__*/'
 _L2D_MODELS_END = '/*__L2D_MODELS_END__*/'
+
+
+def _load_tianditu_tk():
+    """取天地图 key：环境变量 TIANDITU_TK → assets/scenic_map.key，都没有就返回 ''。
+
+    这个 key 原先硬编码在 scenic_map.html 里。那样写它必然进 git 历史，而本仓库的
+    origin 指向公开的 OpenTalker/SadTalker —— 一旦把 origin 换成自己的仓库并 push，
+    key 就跟着历史一起公开，且删掉也还留在旧提交里。所以改成从仓库外读，
+    模板文件本身就能安全入库。
+
+    取不到 key 不是错误：地图页 :421 有现成的降级横幅，只是不显示底图。
+    """
+    tk = (os.environ.get('TIANDITU_TK') or '').strip()
+    if tk:
+        return tk
+    try:
+        # 允许写 # 注释行，方便在文件里留一句「这是什么」。
+        with open(_SCENIC_MAP_KEY, encoding='utf-8-sig') as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith('#'):
+                    return line
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f'[地图] 警告：读取 assets/scenic_map.key 失败（{type(e).__name__}）')
+    return ''
+
+
+def _inject_between(src, start, end, body):
+    """把 src 里 start/end 两个标记之间的内容整段换成 body（标记本身保留）。
+
+    标记保留是为了人工还能在文件里搜到注入口。找不到标记就原样返回，不抛异常 ——
+    这几个函数都在 Blocks 构造期被调用，此时抛异常用户刚等完模型预加载就看到 traceback。
+    用户拿记事本另存时把标记弄丢，退回文件里的默认值才是对的。
+    """
+    if start not in src or end not in src:
+        return src
+    head, rest = src.split(start, 1)
+    _, tail = rest.split(end, 1)
+    return head + start + '\n' + body + '\n' + end + tail
 
 
 def _register_assets_dir():
@@ -145,12 +190,16 @@ def _build_scenic_map_html(height=760):
     # 关键词表整段替换成 recommendation.py 里的那一份。全项目只有一份词表，
     # 地图页的问答联动才不会和后台画像、当前兴趣检测慢慢走样。
     # （地图文件里留的副本只在单独双击打开调试时生效。）
-    if _AKW_START in src and _AKW_END in src:
-        head, rest = src.split(_AKW_START, 1)
-        _, tail = rest.split(_AKW_END, 1)
-        src = (head + _AKW_START + '\nconst ATTRACTION_KEYWORDS = '
-               + _json.dumps(ATTRACTION_KEYWORDS, ensure_ascii=False, indent=2) + ';\n'
-               + _AKW_END + tail)
+    src = _inject_between(src, _AKW_START, _AKW_END,
+                          'const ATTRACTION_KEYWORDS = '
+                          + _json.dumps(ATTRACTION_KEYWORDS, ensure_ascii=False, indent=2) + ';')
+
+    # 天地图 key 同理由外部注入，不写死在文件里（理由见 _load_tianditu_tk 的注释）。
+    tk = _load_tianditu_tk()
+    src = _inject_between(src, _TK_START, _TK_END, '  TK: ' + _json.dumps(tk))
+    if not tk:
+        print('[地图] 提示：没有天地图 key。设环境变量 TIANDITU_TK，或把 key 写进 '
+              'assets/scenic_map.key（已被 .gitignore 排除）。地图页只显示降级提示，不显示底图。')
 
     # 属性值转义：& < > " ' 全转。浏览器解析属性时会做一次实体解码，srcdoc 拿到的
     # 就是原文，往返无损。这里不能用 urllib.parse.quote —— srcdoc 要的是 HTML 实体，
@@ -214,11 +263,8 @@ def _build_live2d_html(height=460):
 
     models = _discover_live2d_models()
     if _L2D_MODELS_START in src and _L2D_MODELS_END in src:
-        head, rest = src.split(_L2D_MODELS_START, 1)
-        _, tail = rest.split(_L2D_MODELS_END, 1)
-        src = (head + _L2D_MODELS_START + '\nconst MODELS = '
-               + _json.dumps(models, ensure_ascii=False) + ';\n'
-               + _L2D_MODELS_END + tail)
+        src = _inject_between(src, _L2D_MODELS_START, _L2D_MODELS_END,
+                              'const MODELS = ' + _json.dumps(models, ensure_ascii=False) + ';')
         print(f'[Live2D] 模型清单: {models or "（空，assets/live2d/models/ 下没有可用模型）"}')
 
     return (f'<iframe title="实时数字人" srcdoc="{_html.escape(src, quote=True)}" '
