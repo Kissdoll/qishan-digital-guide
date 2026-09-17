@@ -207,26 +207,24 @@ class OcclusionAwareSPADEGenerator(nn.Module):
             deformation = deformation.permute(0, 2, 3, 4, 1)
         return F.grid_sample(inp, deformation)
 
-    def forward(self, source_image, kp_driving, kp_source):
-        # Encoding (downsampling) part
+    def encode_source(self, source_image):
+        """预编码源图特征（每张源图只需调用一次，后续帧复用）"""
         out = self.first(source_image)
         for i in range(len(self.down_blocks)):
             out = self.down_blocks[i](out)
         out = self.second(out)
         bs, c, h, w = out.shape
-        # print(out.shape)
-        feature_3d = out.view(bs, self.reshape_channel, self.reshape_depth, h ,w) 
+        feature_3d = out.view(bs, self.reshape_channel, self.reshape_depth, h, w)
         feature_3d = self.resblocks_3d(feature_3d)
+        return feature_3d
 
-        # Transforming feature representation according to deformation and occlusion
+    def decode(self, feature_3d, kp_driving, kp_source):
+        """用预编码的特征 + 驱动关键点生成一帧"""
         output_dict = {}
         if self.dense_motion_network is not None:
             dense_motion = self.dense_motion_network(feature=feature_3d, kp_driving=kp_driving,
                                                      kp_source=kp_source)
             output_dict['mask'] = dense_motion['mask']
-
-            # import pdb; pdb.set_trace()
-
             if 'occlusion_map' in dense_motion:
                 occlusion_map = dense_motion['occlusion_map']
                 output_dict['occlusion_map'] = occlusion_map
@@ -234,22 +232,19 @@ class OcclusionAwareSPADEGenerator(nn.Module):
                 occlusion_map = None
             deformation = dense_motion['deformation']
             out = self.deform_input(feature_3d, deformation)
-
             bs, c, d, h, w = out.shape
             out = out.view(bs, c*d, h, w)
             out = self.third(out)
             out = self.fourth(out)
-
-            # occlusion_map = torch.where(occlusion_map < 0.95, 0, occlusion_map)
-            
             if occlusion_map is not None:
                 if out.shape[2] != occlusion_map.shape[2] or out.shape[3] != occlusion_map.shape[3]:
                     occlusion_map = F.interpolate(occlusion_map, size=out.shape[2:], mode='bilinear')
                 out = out * occlusion_map
 
-        # Decoding part
         out = self.decoder(out)
-
         output_dict["prediction"] = out
-        
         return output_dict
+
+    def forward(self, source_image, kp_driving, kp_source):
+        feature_3d = self.encode_source(source_image)
+        return self.decode(feature_3d, kp_driving, kp_source)

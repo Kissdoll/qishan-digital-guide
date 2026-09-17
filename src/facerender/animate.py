@@ -181,8 +181,9 @@ class AnimateFromCoeff():
         frame_num = x['frame_num']
 
         predictions_video = make_animation(source_image, source_semantics, target_semantics,
-                                        self.generator, self.kp_extractor, self.he_estimator, self.mapping, 
-                                        yaw_c_seq, pitch_c_seq, roll_c_seq, use_exp = True)
+                                        self.generator, self.kp_extractor, self.he_estimator, self.mapping,
+                                        yaw_c_seq, pitch_c_seq, roll_c_seq, use_exp=True,
+                                        frame_skip=x.get('frame_skip', 1))
 
         predictions_video = predictions_video.reshape((-1,)+predictions_video.shape[2:])
         predictions_video = predictions_video[:frame_num]
@@ -201,8 +202,17 @@ class AnimateFromCoeff():
         
         video_name = x['video_name']  + '.mp4'
         path = os.path.join(video_save_dir, 'temp_'+video_name)
-        
-        imageio.mimsave(path, result,  fps=float(25))
+
+        # 保存视频帧（mp4v: 兼容性最好，无需额外 codec）
+        h, w = result[0].shape[:2]
+        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        writer = cv2.VideoWriter(path, fourcc, 25, (w, h), isColor=True)
+        if not writer.isOpened():
+            raise RuntimeError('无法打开视频编码器 mp4v')
+        for frame in result:
+            frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            writer.write(frame_bgr)
+        writer.release()
 
         av_path = os.path.join(video_save_dir, video_name)
         return_path = av_path 
@@ -253,5 +263,5 @@ class AnimateFromCoeff():
         os.remove(path)
         os.remove(new_audio_path)
 
-        return return_path
+        return os.path.abspath(return_path)
 

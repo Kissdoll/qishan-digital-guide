@@ -162,13 +162,61 @@ cython_debug/
 examples/results/*
 gfpgan/*
 checkpoints/*
+
+# 「灵山照片」原图（15 MB PNG，中文目录名）。已经转成 JPEG 放进 assets/spots/ 并由
+# assets/spots/* 正常跟踪，原图只是转换用的母本，没必要再进一次库。
+# 想留着原始素材就删掉这两行。
+灵山照片/
+
 assets/*
+# ↑ 上游规则，原本用来忽略 SadTalker 自带的演示素材。
+# 但「景区地图」的资源也放在 assets/ 下，属于自研代码，必须进版本库 ——
+# 否则这条规则会把它们静默吞掉，等到要交参赛作品时才发现整个功能根本没被跟踪。
+!assets/scenic_map.html
+!assets/leaflet.js
+!assets/leaflet.css
+!assets/scenic_map.png
+# 景点照片。父目录 assets/spots 也被 assets/* 挡住了，所以目录本身要单独放开，
+# 否则 git 根本不会往里走 —— 加 !assets/spots/* 是不够的。
+!assets/spots/
+!assets/spots/*
+# Live2D 实时数字人。
+!assets/live2d.html
+# 运行时三个 JS：pixi.js 和 pixi-live2d-display 是 MIT，live2dcubismcore.min.js
+# 是 Live2D 专有但明确列在「可再分发代码」里。跟 leaflet.js 一样进版本库 ——
+# 否则新克隆跑不起来，而它们的获取方式（Cubism SDK 要注册账号并同意许可）
+# 不适合写进自动化脚本。
+# LICENSE-Live2D.txt 必须一起进来：Cubism Core 允许随作品分发的前提就是保留许可声明。
+!assets/live2d/
+!assets/live2d/*.js
+!assets/live2d/LICENSE-Live2D.txt
+!assets/live2d/README-依赖获取.md
+
+# 模型文件不进库：示例模型（Hiyori 等）是 Live2D 的素材、十几 MB 二进制，
+# 而且它只是把管线跑通的占位物 —— 比赛提交前会被自制模型换掉，没必要让
+# 一个迟早要删的东西占着版本历史。获取方式见 assets/live2d/README-依赖获取.md。
+# 自制模型做好后，把下面这行改成指向你自己的目录（例如 !assets/live2d/models/lingxi/）
+# 就能单独放行，不用动上面任何一条。
+assets/live2d/models/
 results/*
 Dockerfile
 start_docker.sh
 start.sh
 
 checkpoints
+
+# 运行时数据：账号（含密码哈希）、用户画像、聊天记录。
+# 这些是「跑起来才产生的东西」，不是源码，而且里面是真实用户的数据 —— 一旦
+# 进了版本历史，就算之后再删也还留在旧提交里，推上去就等于泄露。
+# 新克隆不会因为缺这三个文件而起不来：data_store 启动时自建目录，
+# user_auth.ensure_admin()（app_sadtalker.py:972 调用）会自动补出管理员
+# 账号 admin / admin123，登录后请立刻改密码。
+data/
+
+# 62MB 的第三方二进制，可从 https://ffmpeg.org 重新获取。
+# 它不是你写的代码，却会让每次 clone 都多下 62MB，而且 git 会永久保存它的
+# 每一个版本。用法见 app_sadtalker.py 顶部的 FFMPEG 路径补丁。
+ffmpeg.exe
 
 # Mac
 .DS_Store

@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image
 
 class Preprocesser:
-    def __init__(self, device='cuda'):
+    def __init__(self, device='cpu'):
         self.predictor = KeypointExtractor(device)
 
     def get_landmark(self, img_np):
@@ -128,7 +128,7 @@ class Preprocesser:
         lm = self.get_landmark(img_np)
 
         if lm is None:
-            raise 'can not detect the landmark from source image'
+            raise RuntimeError('无法检测到人脸关键点，请确认上传的是清晰正面人脸照片')
         rsize, crop, quad = self.align_face(img=Image.fromarray(img_np), lm=lm, output_size=xsize)
         clx, cly, crx, cry = crop
         lx, ly, rx, ry = quad

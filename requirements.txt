@@ -19,3 +19,5 @@ gradio
 gfpgan
 av
 safetensors
+edge-tts
+dashscope>=1.14.0

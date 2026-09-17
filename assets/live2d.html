@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>灵山胜境 · 实时数字人</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #0e1a24;
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  }
+  #stage { position: absolute; inset: 0; }
+
+  /* 背景：一圈很淡的暖光，让立绘不是孤零零贴在一块死黑上 */
+  #stage::before {
+    content: ''; position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse 60% 55% at 50% 42%,
+                rgba(214, 178, 106, .16), rgba(14, 26, 36, 0) 70%);
+  }
+
+  /* 加载 / 报错 / 提示，全部走这一个浮层 */
+  #overlay {
+    position: absolute; inset: 0; display: flex;
+    align-items: center; justify-content: center;
+    flex-direction: column; gap: 14px; padding: 24px;
+    text-align: center; color: #cfe0ea; font-size: 14px; line-height: 1.7;
+    background: rgba(14, 26, 36, .92); z-index: 10;
+  }
+  #overlay.hidden { display: none; }
+  #overlay .title { font-size: 16px; color: #e8d9b0; }
+  #overlay code {
+    font-family: Consolas, Monaco, monospace; font-size: 12px;
+    background: rgba(255,255,255,.08); padding: 2px 6px; border-radius: 4px;
+    word-break: break-all;
+  }
+  #overlay .hint { font-size: 12px; color: #7b93a3; max-width: 520px; }
+
+  /* 右下角状态点：口型是否真的在工作，一眼可见 */
+  #status {
+    position: absolute; right: 10px; bottom: 8px; z-index: 5;
+    font-size: 11px; color: #6f8899; display: flex; align-items: center; gap: 6px;
+    user-select: none; pointer-events: none;
+  }
+  #dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: #4a5f6d; transition: background .12s;
+  }
+  #dot.on { background: #57c98a; }
+
+  #unlock {
+    position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+    z-index: 6; display: none;
+    background: #d6b26a; color: #1a2630; border: 0; border-radius: 16px;
+    padding: 7px 16px; font-size: 12px; cursor: pointer;
+    font-family: inherit;
+  }
+  #unlock.show { display: block; }
+
+  /* 只在单独双击打开时出现：选一段本地音频直接试口型。
+     接进 Gradio 后隐藏 —— 那时音频由 answer_audio 提供。 */
+  #localbar {
+    position: absolute; left: 10px; top: 10px; z-index: 6;
+    font-size: 11px; color: #8aa3b3; display: flex; align-items: center; gap: 8px;
+  }
+  #localbar.hidden { display: none; }
+  #localbar input { font-size: 11px; color: #8aa3b3; max-width: 190px; }
+</style>
+</head>
+<body>
+
+<div id="stage"></div>
+
+<div id="status"><span id="dot"></span><span id="statustext">待机</span></div>
+
+<button id="unlock">🔈 点此启用口型</button>
+
+<div id="localbar" class="hidden">
+  <span>本地试听：</span>
+  <input type="file" id="localfile" accept="audio/*">
+</div>
+
+<div id="overlay">
+  <div class="title">正在加载数字人…</div>
+  <div class="hint" id="ovmsg"></div>
+</div>
+
+<script>
+/* ===========================================================================
+   灵山胜境 · Live2D 实时数字人
+   ===========================================================================
+
+   这个文件和 scenic_map.html 是一套设计：自包含、离线可用、既能单独双击打开
+   调试，也能被 app_sadtalker.py 用 srcdoc 嵌进 Gradio。
+
+   它解决的是「游客等不起十几秒渲染」这个问题：SadTalker 那条链路（照片 + 唇形
+   同步）依旧保留、依旧按需生成；这里提供的是**即时**回应 —— LLM 出文字、TTS 出
+   音频之后，形象立刻跟着说话。
+
+   ── 音频从哪来 ──────────────────────────────────────────────────────────
+   嵌进 Gradio 时：同源 iframe 直接读父页面 #guide-audio 里那个 <audio> 的
+   src（形如 /file=%TEMP%\gradio\...\xxx.wav），fetch 回来解码。
+
+   **刻意不去抓那个 <audio> 的声音**（createMediaElementSource）：Gradio 的
+   Audio 组件内部走 wavesurfer，它的 WebAudio 后端自己 decodeAudioData，声音
+   未必经过 media element，抓出来可能是静音；而且同一个元素被 createMediaElementSource
+   接管两次会抛 InvalidStateError。所以这里另起一条 BufferSource 支路：
+
+       BufferSource ──► AnalyserNode ──► Gain(0) ──► destination
+                                              ↑
+                                    增益为 0，所以不出声
+
+   声音仍然由 Gradio 那个播放器放（用户能拖进度条、能暂停），我们只旁路取包络。
+   单独双击打开时没有父页面，就退回「自己播 + 自己分析」。
+
+   ── 口型怎么动 ──────────────────────────────────────────────────────────
+   取时域 RMS 做包络，张嘴快、闭嘴慢（模拟真实嘴部惯性），映射到 ParamMouthOpenY。
+   这是**音量驱动**，不是音素驱动 —— 详见 CONFIG.MOUTH_GAIN 的注释。
+   =========================================================================== */
+
+/*__L2D_MODELS_START__*/
+// 模型清单。嵌进 Gradio 时，_build_live2d_html() 会把这一段整块替换成从
+// assets/live2d/models/ 实际扫出来的结果 —— 所以「加一个模型」= 拷一个目录，
+// 不用改这个文件，也不会出现「清单和磁盘对不上」。
+const MODELS = ['Hiyori'];
+/*__L2D_MODELS_END__*/
+
+const CONFIG = {
+  MODEL_SCALE: 0.92,   // 相对于「刚好塞满舞台」的缩放。调大 = 人物更大更贴脸
+  ANCHOR_Y: 0.54,      // 人物在舞台里的垂直位置（0=顶, 1=底）。立绘一般略偏下
+
+  /* 音量 → 张嘴幅度。**换音色之后这个值大概率要重调。**
+     女声（晓晓）和男声（云健）的响度能差近一倍，同一个增益下一个张满嘴、
+     另一个几乎不动。调法：单独双击打开本文件 → 用左上角「本地试听」选一段
+     该音色的 wav → 看嘴。张不满就调大，一直张着不闭就调小。 */
+  MOUTH_GAIN: 7.0,
+  NOISE_FLOOR: 0.02,   // RMS 低于它当作静音。太大 = 轻声开头被吃掉，太小 = 底噪让嘴抖
+  OPEN_LERP: 0.55,     // 张嘴插值系数（大 = 反应快）
+  CLOSE_LERP: 0.18,    // 闭嘴插值系数（小 = 收得柔和自然）
+
+  /* ParamMouthForm 让嘴型在「扁」和「圆」之间有一点变化。
+     音量驱动拿不到音素，这个只能靠随机微扰做出「不是一个模子」的观感，
+     聊胜于无。设 0 可完全关掉。 */
+  MOUTH_FORM_JITTER: 0.25,
+
+  STATUS_DOT: true,    // 右下角那个绿点。调试口型时很有用，交付时可关
+};
+
+/* ---------------------------------------------------------------------------
+   环境判定
+   --------------------------------------------------------------------------- */
+
+// srcdoc 里的文档以**父页面 URL** 作 base，所以 /file=assets/... 能解析到
+// http://127.0.0.1:7861/...；单独用 file:// 打开时则要相对本文件。
+// 一个开关同时兼容两种跑法。
+const IN_SRCDOC = window.location.href === 'about:srcdoc';
+const ASSET_BASE = IN_SRCDOC ? '/file=assets/live2d/' : './';
+
+const $ = id => document.getElementById(id);
+
+function showOverlay(title, msg) {
+  $('overlay').classList.remove('hidden');
+  $('overlay').querySelector('.title').textContent = title;
+  $('ovmsg').innerHTML = msg || '';
+}
+function hideOverlay() { $('overlay').classList.add('hidden'); }
+
+/* 状态点。**只在状态真的翻转时才碰 DOM** —— 调用方是每个动画帧，无条件写
+   textContent + classList 会让浏览器每秒做 60 次样式重算。 */
+let statusSpeaking = null;
+function setStatus(text, alive) {
+  if (!CONFIG.STATUS_DOT) return;
+  if (alive === statusSpeaking) return;
+  statusSpeaking = alive;
+  $('statustext').textContent = text;
+  $('dot').classList.toggle('on', !!alive);
+}
+
+/* ---------------------------------------------------------------------------
+   资源加载
+
+   不用 <script src="/file=..."> 直接引：Gradio 的 /file= 路由对 .js 返回的是
+   application/octet-stream + Content-Disposition: attachment。Content-Disposition
+   只作用于「导航」不拦子资源，所以 script 标签通常也能跑 —— 但那是在依赖浏览器
+   的宽容，Gradio 哪天加上 nosniff 就变成一个没有报错的白屏。fetch 完全无视这两个
+   头，所以嵌进 Gradio 时走 fetch + 间接 eval；单独 file:// 打开时（Chrome 禁止
+   file:// 上的 fetch）退回普通 <script>。
+   --------------------------------------------------------------------------- */
+
+function loadScriptTag(url) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = url;
+    s.onload = res;
+    s.onerror = () => rej(new Error('加载失败: ' + url));
+    document.head.appendChild(s);
+  });
+}
+
+async function loadScript(name) {
+  const url = ASSET_BASE + name;
+  if (IN_SRCDOC) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status + ' — ' + url);
+    const code = await r.text();
+    // 把源码塞进一个**内联** <script> 再挂上去。
+    //
+    // 为什么不是 (0, eval)：两者都在全局作用域求值、this 都指向 window，行为
+    // 上等价；但内联 script 走的是浏览器最正常的那条脚本执行路径，不受
+    // unsafe-eval 类 CSP 影响，报错时 DevTools 也能正确标出源码位置（eval 出来
+    // 的代码在 Sources 里是一坨匿名脚本，这三个库加起来近 1MB，出问题很难定位）。
+    //
+    // 为什么不是 <script src="/file=...">：MIME 问题只作用于外部脚本 ——
+    // Gradio 的 /file= 对 .js 返回 application/octet-stream + attachment。
+    // 内联脚本没有 MIME 检查，正好绕开。scenic_map.html 用的是 eval，这里换掉
+    // 是因为那几个库更重、更依赖 UMD 包装。
+    const s = document.createElement('script');
+    s.textContent = code;
+    document.head.appendChild(s);   // 内联脚本在 append 时同步执行
+  } else {
+    await loadScriptTag(url);
+  }
+}
+
+/* 顺序不能乱：pixi-live2d-display 在加载时会去找 window.PIXI，
+   而 cubism4 构建要 Live2DCubismCore 已经在全局。 */
+async function loadLibs() {
+  const steps = [
+    ['live2dcubismcore.min.js', 'Live2D Cubism Core'],
+    ['pixi.min.js',             'PIXI.js'],
+    ['pixi-live2d-display.min.js', 'Live2D 渲染器'],
+  ];
+  for (const [file, label] of steps) {
+    try {
+      await loadScript(file);
+    } catch (e) {
+      throw new Error(
+        `<b>${label}</b> 没能加载。<br><code>${file}</code><br>` +
+        `<span class="hint">${e.message}<br><br>` +
+        `常见原因：assets/live2d/ 下的依赖还没下载齐 —— 见该目录下的 README。</span>`
+      );
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Pixi 舞台
+   --------------------------------------------------------------------------- */
+
+let app = null;
+let model = null;
+let currentModelName = null;
+
+function makeApp() {
+  app = new PIXI.Application({
+    view: document.createElement('canvas'),
+    backgroundAlpha: 0,        // 透出 CSS 的暖光背景
+    antialias: true,
+    autoDensity: true,
+    resolution: Math.min(window.devicePixelRatio || 1, 2),
+    resizeTo: undefined,       // 自己管 resize，见 fitStage()
+  });
+  $('stage').appendChild(app.view);
+  app.view.style.width = '100%';
+  app.view.style.height = '100%';
+  app.view.style.display = 'block';
+}
+
+function layoutModel() {
+  if (!model) return;
+  // app.screen 是逻辑尺寸；renderer.width 是物理像素（要自己除 resolution，
+  // 而且 autoDensity 下两者的关系随版本变过）。用 screen 最省心。
+  const w = app.screen.width;
+  const h = app.screen.height;
+  if (w < 8 || h < 8) return;
+
+  // 先把缩放归 1 再读宽度：model.width 是「当前缩放下的包围盒」，
+  // 不归 1 的话每调一次 fit 就再缩一次，来回切模式人物会越缩越小。
+  model.scale.set(1);
+  const fit = Math.min(w / model.width, h / model.height) * CONFIG.MODEL_SCALE;
+  model.scale.set(fit);
+
+  model.anchor.set(0.5, 0.5);
+  model.x = w / 2;
+  model.y = h * CONFIG.ANCHOR_Y;
+}
+
+/* 舞台尺寸变化时重排。
+
+   iframe 有两个必然踩到的时序问题：
+   1. 登录前整个 gr.Tabs 是 display:none，iframe 以 **0×0** 初始化。
+      这不是边界情况，是每次冷启动的必经路径。
+   2. 模式开关切回来时容器从 display:none 变回来，不会触发 resize 事件。
+   所以 ResizeObserver + 一个 500ms 的看门狗 setInterval 双保险 —— 只在尺寸
+   真的变了才动，不变化时开销可以忽略。 */
+let lastW = 0, lastH = 0;
+function fitStage() {
+  if (!app) return;
+  const r = $('stage').getBoundingClientRect();
+  const w = Math.round(r.width), h = Math.round(r.height);
+  if (w < 8 || h < 8) return;          // 还在隐藏容器里，等下一轮
+  if (w === lastW && h === lastH) return;
+  lastW = w; lastH = h;
+  app.renderer.resize(w, h);
+  layoutModel();
+}
+setInterval(fitStage, 500);
+
+/* ---------------------------------------------------------------------------
+   口型驱动
+   --------------------------------------------------------------------------- */
+
+let audioCtx = null;
+let analyser = null;
+let zeroGain = null;      // 增益 0：让图被 pull，但不出声
+let timeBuf = null;
+let mouth = 0;            // 当前张嘴幅度，逐帧插值
+let mouthForm = 0.5;
+
+function ensureAudioGraph() {
+  if (audioCtx) return true;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return false;
+
+  audioCtx = new AC();
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 1024;          // 时域窗口 ~21ms @48k，正好是人嘴一张一合的尺度
+  timeBuf = new Uint8Array(analyser.fftSize);
+  // 注意：smoothingTimeConstant 只作用于 getByteFrequencyData，我们用
+  // getByteTimeDomainData 自己算 RMS，平滑在 applyMouth 里用两条 lerp 做。
+
+  zeroGain = audioCtx.createGain();
+  zeroGain.gain.value = 0;
+  analyser.connect(zeroGain);
+  zeroGain.connect(audioCtx.destination);
+  return true;
+}
+
+/* AudioContext 的解锁是本方案最容易现场翻车的一处。
+
+   用户点的是**父页面**的「发送」按钮，不是这个 iframe 里的任何东西。现代
+   Chrome 的同源 iframe 会继承顶层文档的 user activation，实践中 resume()
+   能成功 —— 但不能只赌这一条，所以：
+     · 这里主动 resume() 一次
+     · 页面上留一个「点此启用口型」兜底按钮，resume() 没成功时露出来
+   冷启动才测得出问题，热启动时 ctx 往往已经是 running 了。 */
+async function unlockAudio() {
+  if (!ensureAudioGraph()) return false;
+  if (audioCtx.state === 'suspended') {
+    try { await audioCtx.resume(); } catch (e) { /* 下面按 state 判定 */ }
+  }
+  const ok = audioCtx.state === 'running';
+  $('unlock').classList.toggle('show', !ok);
+  return ok;
+}
+
+$('unlock').addEventListener('click', unlockAudio);
+// iframe 内的任意点击也顺手解锁一次（浮层、空白处都算）
+document.addEventListener('pointerdown', () => { unlockAudio(); }, { once: false, passive: true });
+// 父页面里的点击同样能解锁同源 iframe；捕获阶段挂，避免被 stopPropagation 拦掉
+try {
+  if (IN_SRCDOC && window.parent !== window) {
+    window.parent.document.addEventListener('pointerdown',
+      () => { unlockAudio(); }, { capture: true, passive: true });
+  }
+} catch (e) { /* 跨文档失败就只剩兜底按钮 */ }
+
+function rms() {
+  if (!analyser) return 0;
+  analyser.getByteTimeDomainData(timeBuf);
+  let sum = 0;
+  for (let i = 0; i < timeBuf.length; i++) {
+    const v = (timeBuf[i] - 128) / 128;
+    sum += v * v;
+  }
+  return Math.sqrt(sum / timeBuf.length);
+}
+
+/* 挂在 Cubism Core 的 update 之前写参数。
+
+   为什么是 monkey-patch 而不是监听某个 'beforeModelUpdate' 事件：那个事件名
+   属于 pixi-live2d-display 内部实现，版本之间改过；而 coreModel.update 是这个
+   库唯一的、每帧必然经过的收敛点。包住它，参数一定在 Core 求值之前落进去，
+   而且不会被动作（motion3.json）里的嘴部曲线覆盖 —— 动作是在这之前应用的。 */
+function hookMouth(coreModel) {
+  const origUpdate = coreModel.update.bind(coreModel);
+  coreModel.update = function (...args) {
+    applyMouth();
+    return origUpdate(...args);
+  };
+}
+
+function applyMouth() {
+  if (!model) return;
+  const core = model.internalModel.coreModel;
+
+  const r = rms();
+  const target = r > CONFIG.NOISE_FLOOR
+    ? Math.min(r * CONFIG.MOUTH_GAIN, 1)
+    : 0;
+  // 张嘴快、闭嘴慢：真实的下巴落下去比抬起来慢得多。只用一条 lerp
+  // 会让嘴像电子开关一样跳。
+  const k = target > mouth ? CONFIG.OPEN_LERP : CONFIG.CLOSE_LERP;
+  mouth += (target - mouth) * k;
+
+  try {
+    core.setParameterValueById('ParamMouthOpenY', mouth);
+    if (CONFIG.MOUTH_FORM_JITTER > 0) {
+      // 极慢的伪随机游走，只是为了让嘴不是一个固定形状
+      mouthForm += (Math.random() - 0.5) * 0.06;
+      mouthForm = Math.max(0.5 - CONFIG.MOUTH_FORM_JITTER,
+                  Math.min(0.5 + CONFIG.MOUTH_FORM_JITTER, mouthForm));
+      core.setParameterValueById('ParamMouthForm', mouthForm);
+    }
+  } catch (e) { /* 部分模型没有这两个参数 —— 没有就只是不动嘴，不该整页崩 */ }
+
+  setStatus(mouth > 0.05 ? '说话中' : '待机', mouth > 0.05);
+}
+
+/* ---- 播放一段音频并驱动口型 ------------------------------------------- */
+
+let curSource = null;
+
+function stopSource() {
+  if (curSource) {
+    try { curSource.stop(); } catch (e) { /* 已经停了 */ }
+    try { curSource.disconnect(); } catch (e) { /* 已经断了 */ }
+    curSource = null;
+  }
+  mouth = 0;
+}
+
+/* offset > 0 用于「跟着 Gradio 播放器的进度走」。
+   audible=false 时走 zeroGain 那条静音支路（声音由 Gradio 播放器放）；
+   audible=true 是单独双击打开的场景，没有播放器，得自己出声。 */
+function analyzeBuffer(buf, offset, audible) {
+  stopSource();
+
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(analyser);
+  // analyser 的出口已经接到 zeroGain（增益 0，只为让图被 pull 起来）。
+  // 要出声就再从 analyser 接一路到 destination —— zeroGain 那一路仍在，听不见。
+  if (audible) analyser.connect(audioCtx.destination);
+
+  const start = Math.max(0, Math.min(offset || 0, Math.max(buf.duration - 0.01, 0)));
+  src.start(0, start);
+  curSource = src;
+
+  src.onended = () => {
+    // 这个回调是**异步**的，而且 stopSource() 里主动 stop() 也会触发它 ——
+    // 此刻 curSource 很可能已经是下一段音频了。不加这个判据，拖一次进度条
+    // 就会把新音频的 analyser→destination 断开，表现是「一拖就静音」。
+    if (curSource !== src) return;
+    stopSource();
+    setStatus('待机', false);
+    if (audible) {
+      try { analyser.disconnect(audioCtx.destination); } catch (e) { /* 没连过 */ }
+    }
+  };
+}
+
+/* 解码结果缓存。拖一次进度条就会重新触发播放，每次都 fetch + decode 一遍纯属
+   浪费。decodeAudioData 会**清空**传入的 ArrayBuffer，所以缓存的是解码后的
+   AudioBuffer，不是原始字节。只缓存一段 —— 对话是串行的，多段没有意义。
+
+   刻意不做「并发去重」：onPlay 里已经有世代号守卫（解码回来时 my !== gen 就
+   丢弃），重复的 fetch 最多浪费一点带宽，不会导致播两遍。加一层去重反而要多
+   维护一个 in-flight 状态，不值得。 */
+let cacheUrl = '', cacheBuf = null;
+
+async function getBuffer(url) {
+  if (url === cacheUrl && cacheBuf) return cacheBuf;
+  const res = await fetch(url, { credentials: 'same-origin' });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const buf = await audioCtx.decodeAudioData(await res.arrayBuffer());
+  cacheUrl = url; cacheBuf = buf;
+  return buf;
+}
+
+/* ---------------------------------------------------------------------------
+   嵌进 Gradio 时：盯父页面的 #guide-audio
+
+   为什么盯 DOM 而不是让后端把 URL 传进来：后端往前端传数据的每一种做法，都要
+   动 CHAT_OUTPUTS / SESSION_OUTPUTS 那几个输出元组，而它们现在分别是 8 元和 14
+   元，三处必须严格同步 —— 为传一个 URL 去碰它们，风险和收益完全不成比例。
+   读 DOM 只用到一个约定：answer_audio 上有 elem_id="guide-audio"。
+
+   Gradio 重绘组件时会**换掉** <audio> 元素本身，所以观察的是容器的子树而不是
+   单个元素；每次拿到新元素都要重新绑定播放事件。
+   --------------------------------------------------------------------------- */
+
+let boundAudioEl = null;
+
+function findParentAudio() {
+  if (!IN_SRCDOC) return null;
+  try {
+    const host = window.parent.document.getElementById('guide-audio');
+    return host ? host.querySelector('audio') : null;
+  } catch (e) { return null; }   // 跨文档读取失败（Gradio 换了 DOM）——静默降级
+}
+
+function bindParentAudio(el) {
+  if (!el || el === boundAudioEl) return;
+  boundAudioEl = el;
+
+  // 取音频是异步的（fetch + decode）。用户可能在解码期间就按了暂停或拖了进度条，
+  // 这时早先那次调用不能再落地 —— 否则会出现「已经暂停了嘴还在动」。
+  // 用一个自增的世代号，回来时对不上就丢弃。
+  let gen = 0;
+
+  const onPlay = async () => {
+    const url = el.getAttribute('src');
+    if (!url) return;
+    const my = ++gen;
+    if (!await unlockAudio()) return;
+    try {
+      const buf = await getBuffer(url);
+      if (my !== gen) return;                 // 期间又被点过，这次作废
+      // 用播放器**当前**的 currentTime 对齐：解码花掉的那一两百毫秒里
+      // 播放器已经往前走了，从 0 起播会让嘴和声音差出一截。
+      analyzeBuffer(buf, el.currentTime, false);
+    } catch (e) {
+      if (my === gen) setStatus('音频取不到', false);
+      console.warn('[Live2D] 跟随播放器失败:', url, e);
+    }
+  };
+  const onStop = () => { gen++; stopSource(); setStatus('待机', false); };
+  const onSeek = () => { if (!el.paused) onPlay(); };
+
+  el.addEventListener('play', onPlay);
+  el.addEventListener('pause', onStop);
+  el.addEventListener('ended', onStop);
+  el.addEventListener('seeked', onSeek);
+  // 刻意不去动 el.muted / el.volume：声音就该由这个播放器放，用户能拖进度条、
+  // 能调音量。我们只在旁边挂一条增益为 0 的支路取包络，两边互不干扰。
+}
+
+// 观察整个 body 的子树 + src 属性变化：Gradio 换元素、换 src 两种都能覆盖
+function watchParentAudio() {
+  if (!IN_SRCDOC) { $('localbar').classList.remove('hidden'); return; }
+
+  const tick = () => {
+    const el = findParentAudio();
+    if (el) bindParentAudio(el);
+  };
+  tick();
+  // 看门狗：Gradio 有些挂载是异步的，MutationObserver 收到的时机未必够用
+  setInterval(tick, 700);
+
+  // Gradio 每渲染一条消息都会改一大片 DOM，不节流的话这个回调每秒会被调用
+  // 几百次。tick 本身很轻（一次 getElementById + querySelector，命中缓存就返回），
+  // 但没必要按 DOM 变更的节奏跑，250ms 的粒度对这个用途完全够。
+  let lastTick = 0;
+  const throttled = () => {
+    const now = Date.now();
+    if (now - lastTick < 250) return;
+    lastTick = now;
+    tick();
+  };
+
+  try {
+    const mo = new MutationObserver(throttled);
+    mo.observe(window.parent.document.body,
+               { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+  } catch (e) { /* 上面那个 setInterval 仍然在兜 */ }
+}
+
+/* 单独双击打开时的本地试听 —— 调 MOUTH_GAIN 不用起 app、不用走完整对话链路。
+   这是这个设计最大的好处，别删。 */
+$('localfile').addEventListener('change', async (ev) => {
+  const f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  const ok = await unlockAudio();
+  if (!ok) return;
+  try {
+    const buf = await audioCtx.decodeAudioData(await f.arrayBuffer());
+    await analyzeBuffer(buf, 0, true);       // 没有 Gradio 播放器，自己出声
+  } catch (e) {
+    showOverlay('这个音频解不开', String(e.message || e));
+    setTimeout(hideOverlay, 2500);
+  }
+});
+
+/* ---------------------------------------------------------------------------
+   模型载入
+   --------------------------------------------------------------------------- */
+
+async function loadModel(name) {
+  const url = ASSET_BASE + 'models/' + name + '/' + name + '.model3.json';
+  if (model) {
+    app.stage.removeChild(model);
+    model.destroy();
+    model = null;
+  }
+  // autoInteract: 关掉。它绑的是「鼠标跟随」，在 kiosk 场景下人物一直斜眼
+  // 追着触摸点看，反而怪。要开就改成 true。
+  model = await PIXI.live2d.Live2DModel.from(url, { autoInteract: false });
+  app.stage.addChild(model);
+
+  currentModelName = name;
+  hookMouth(model.internalModel.coreModel);
+  layoutModel();
+  fitStage();
+  console.log('[Live2D] 模型已载入:', name);
+}
+
+/* ---------------------------------------------------------------------------
+   启动
+   --------------------------------------------------------------------------- */
+
+async function boot() {
+  try {
+    await loadLibs();
+  } catch (e) {
+    showOverlay('依赖没就绪', e.message);
+    return;
+  }
+
+  try {
+    makeApp();
+  } catch (e) {
+    showOverlay('渲染器初始化失败',
+      `<code>${e.message}</code><span class="hint">PIXI 版本装错时最常见。<br>
+       pixi-live2d-display 0.4.x 只兼容 <b>PIXI 6.x</b>，装成 7.x 就会在这里炸。</span>`);
+    return;
+  }
+
+  const names = (typeof MODELS !== 'undefined' && MODELS.length) ? MODELS : [];
+  if (!names.length) {
+    showOverlay('没找到模型',
+      `<span class="hint">把 Live2D 模型目录放到 <code>assets/live2d/models/&lt;名字&gt;/</code>，
+       确保里面有 <code>&lt;名字&gt;.model3.json</code>。</span>`);
+    return;
+  }
+
+  let lastErr = null;
+  for (const n of names) {
+    try {
+      await loadModel(n);
+      hideOverlay();
+      setStatus('待机', false);
+      watchParentAudio();
+      window.addEventListener('resize', fitStage);
+      if (window.ResizeObserver) new ResizeObserver(fitStage).observe($('stage'));
+      // iframe 从隐藏变可见时不会触发 resize 事件，靠上面那个 500ms 看门狗兜
+      return;
+    } catch (e) {
+      lastErr = e;
+      console.warn('[Live2D] 模型载入失败:', n, e);
+    }
+  }
+
+  showOverlay('模型载入失败',
+    `<span class="hint">试过 ${names.map(n => '<code>' + n + '</code>').join('、')}，都没成功。<br>
+     ${lastErr ? lastErr.message : ''}<br><br>
+     最常见的原因：<code>models/&lt;名字&gt;/</code> 里的 <code>.moc3</code> 或贴图目录缺失，
+     或者 <code>.model3.json</code> 不是 <b>Cubism 4/5</b> 格式（Cubism 2 的 <code>.model.json</code>
+     这个渲染器不支持）。</span>`);
+}
+
+boot();
+</script>
+</body>
+</html>

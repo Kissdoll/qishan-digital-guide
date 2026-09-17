@@ -100,41 +100,56 @@ def keypoint_transformation(kp_canonical, he, wo_exp=False):
 
 
 def make_animation(source_image, source_semantics, target_semantics,
-                            generator, kp_detector, he_estimator, mapping, 
+                            generator, kp_detector, he_estimator, mapping,
                             yaw_c_seq=None, pitch_c_seq=None, roll_c_seq=None,
-                            use_exp=True, use_half=False):
+                            use_exp=True, use_half=False, frame_skip=1):
+    """frame_skip=N → 每 N 帧渲染 1 帧，其余复制（still_mode 下大幅提速）"""
     with torch.no_grad():
-        predictions = []
+        total_frames = target_semantics.shape[1]
+        # 计算哪些帧需要实际渲染
+        render_indices = list(range(0, total_frames, frame_skip))
+        if render_indices[-1] != total_frames - 1:
+            render_indices.append(total_frames - 1)  # 确保最后一帧也渲染
 
         kp_canonical = kp_detector(source_image)
         he_source = mapping(source_semantics)
         kp_source = keypoint_transformation(kp_canonical, he_source)
-    
-        for frame_idx in tqdm(range(target_semantics.shape[1]), 'Face Renderer:'):
-            # still check the dimension
-            # print(target_semantics.shape, source_semantics.shape)
+
+        # 预编码 source_image（帧间共享）
+        if hasattr(generator, 'encode_source'):
+            source_encoded = generator.encode_source(source_image)
+        else:
+            source_encoded = source_image
+
+        # 渲染关键帧
+        rendered = {}  # index → prediction tensor
+        for frame_idx in tqdm(render_indices, 'Face Renderer:'):
             target_semantics_frame = target_semantics[:, frame_idx]
             he_driving = mapping(target_semantics_frame)
             if yaw_c_seq is not None:
                 he_driving['yaw_in'] = yaw_c_seq[:, frame_idx]
             if pitch_c_seq is not None:
-                he_driving['pitch_in'] = pitch_c_seq[:, frame_idx] 
+                he_driving['pitch_in'] = pitch_c_seq[:, frame_idx]
             if roll_c_seq is not None:
-                he_driving['roll_in'] = roll_c_seq[:, frame_idx] 
-            
+                he_driving['roll_in'] = roll_c_seq[:, frame_idx]
+
             kp_driving = keypoint_transformation(kp_canonical, he_driving)
-                
-            kp_norm = kp_driving
-            out = generator(source_image, kp_source=kp_source, kp_driving=kp_norm)
-            '''
-            source_image_new = out['prediction'].squeeze(1)
-            kp_canonical_new =  kp_detector(source_image_new)
-            he_source_new = he_estimator(source_image_new) 
-            kp_source_new = keypoint_transformation(kp_canonical_new, he_source_new, wo_exp=True)
-            kp_driving_new = keypoint_transformation(kp_canonical_new, he_driving, wo_exp=True)
-            out = generator(source_image_new, kp_source=kp_source_new, kp_driving=kp_driving_new)
-            '''
-            predictions.append(out['prediction'])
+
+            if hasattr(generator, 'encode_source'):
+                out = generator.decode(source_encoded, kp_source=kp_source, kp_driving=kp_driving)
+            else:
+                out = generator(source_image, kp_source=kp_source, kp_driving=kp_driving)
+            rendered[frame_idx] = out['prediction']
+
+        # 填充所有帧（跳过帧复制最近的关键帧）
+        predictions = []
+        for i in range(total_frames):
+            if i in rendered:
+                predictions.append(rendered[i])
+            else:
+                # 找最近的已渲染帧
+                nearest = max(k for k in rendered if k <= i)
+                predictions.append(rendered[nearest])
         predictions_ts = torch.stack(predictions, dim=1)
     return predictions_ts
 
