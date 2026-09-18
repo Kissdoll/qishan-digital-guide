@@ -229,17 +229,109 @@ async function loadScript(name) {
   }
 }
 
+/* ---------------------------------------------------------------------------
+   Cubism Core 5 兼容垫片
+   --------------------------------------------------------------------------- */
+
+/* pixi-live2d-display 0.4.0 是给 Cubism Core 4 写的，而 Core 5 改过一个字段名：
+
+       Core 4   drawables.renderOrders   ← 框架读这个
+       Core 5   drawables.drawOrders     ← Core 实际提供的是这个
+
+   两个数组语义完全一样（长度都是 getDrawableCount，第 i 项是第 i 个 drawable
+   的绘制顺序）。Core 5 只是把 C API 从 csmGetDrawableRenderOrders 改名成了
+   csmGetDrawableDrawOrders，并且把 renderOrders 挪到了 model 上 ——
+   Core 5 的 Model 有 getRenderOrders()，Drawables 里则一次都不出现 renderOrders。
+
+   不补这一行的后果：框架的 getDrawableRenderOrders() 返回 undefined，
+   doDrawModel 里取值时抛
+
+       Cannot read properties of undefined (reading '0')
+
+   整页白屏。报错点在框架内部、栈里全是最小化的函数名，看起来特别像模型坏了，
+   其实模型一点问题没有 —— 这个坑 2026-09-18 花了很久才定位到。
+
+   垫片挂在 fromMoc 上而不是 Model 构造函数上，这点很关键：Core 5 的 fromMoc
+   内部写的是 `new Model(moc)`，那个 Model 是闭包里的模块级变量，
+   改 window.Live2DCubismCore.Model 影响不到它。而框架全文件只有一处造模型，
+   走的正是 Model.fromMoc —— 挂这里能覆盖到全部调用。
+
+   换回 Cubism Core 4 也不会坏：那时 drawables.renderOrders 本来就存在，
+   判断条件为假，垫片自动让路。 */
+function patchCubismCoreCompat() {
+  const Core = window.Live2DCubismCore;
+  if (!Core || !Core.Model || !Core.Model.fromMoc) return;
+  if (Core.Model.fromMoc.__renderOrdersShim) return;
+
+  const orig = Core.Model.fromMoc;
+  const patched = function (moc) {
+    const m = orig.call(this, moc);
+    const d = m && m.drawables;
+    if (d && d.renderOrders === undefined && d.drawOrders) {
+      d.renderOrders = d.drawOrders;
+    }
+    return m;
+  };
+  patched.__renderOrdersShim = true;
+  Core.Model.fromMoc = patched;
+}
+
+/* ---------------------------------------------------------------------------
+   Cubism Core 版本闸门
+   --------------------------------------------------------------------------- */
+
+/* 上面那个垫片能补掉那处改名，但补不掉 Core 6 的其它不兼容 —— 换成 Core 6
+   之后的表现是**最难受的那一种**：模型"加载成功"、控制台一个红字都没有，
+   但画布上只画出几百个像素（实测 633 个，总像素 52 万）。
+   而所有能查的参数 —— 包围盒、缩放、贴图数量、可见性、顶点坐标 —— 全都是对的，
+   极难往"Core 版本"这个方向想。2026-09-18 在这个现象上花了很久。
+
+   所以宁可把话说在前面。只警告、不拦截：boot() 照常往下走，模型底下该加载
+   还加载。正常情况（Core 5.2）这段代码什么都不做。 */
+let coreVersionWarned = false;
+function checkCubismCoreVersion() {
+  let major = 0;
+  try {
+    // 版本号是打包过的整数：高 8 位是主版本。06.00.0001 → 0x06000001
+    major = (Live2DCubismCore.Version.csmGetVersion() >>> 24) & 0xff;
+  } catch (e) {
+    return;   // 拿不到版本就闭嘴 —— 不值得为这个再添一个失败点
+  }
+  if (major < 6) return;
+
+  coreVersionWarned = true;
+  showOverlay('Cubism Core 版本不匹配（' + major + '.x）',
+    `<span class="hint">本页的渲染器 <code>pixi-live2d-display 0.4.0</code> 是按
+     Cubism Core 4/5 写的，Core 6 改了内部字段名。<br>
+     它的后果不是报错，而是<b>模型加载成功却画不出来</b>（画布上只剩几百个像素），<br>
+     控制台干净、各项参数正常，很难往 Core 版本上想。<br><br>
+     换回 Core 5.2（<b>207,155 字节</b>）：<code>assets/live2d/live2dcubismcore.min.js</code><br>
+     获取方式见 <code>assets/live2d/README-依赖获取.md</code> 第 2a 节。<br><br>
+     <b>点此关闭</b>（模型多半显示不出来）。</span>`);
+  const ov = $('overlay');
+  ov.style.cursor = 'pointer';
+  ov.addEventListener('click', hideOverlay);
+}
+
+/* Core 加载完要做的事：先判版本（先说话），再补垫片。 */
+function afterCubismCoreLoaded() {
+  checkCubismCoreVersion();
+  patchCubismCoreCompat();
+}
+
 /* 顺序不能乱：pixi-live2d-display 在加载时会去找 window.PIXI，
-   而 cubism4 构建要 Live2DCubismCore 已经在全局。 */
+   而 cubism4 构建要 Live2DCubismCore 已经在全局。
+   第三项是「加载完立刻执行的收尾」，目前只有 Core 需要。 */
 async function loadLibs() {
   const steps = [
-    ['live2dcubismcore.min.js', 'Live2D Cubism Core'],
-    ['pixi.min.js',             'PIXI.js'],
-    ['pixi-live2d-display.min.js', 'Live2D 渲染器'],
+    ['live2dcubismcore.min.js',    'Live2D Cubism Core', afterCubismCoreLoaded],
+    ['pixi.min.js',                'PIXI.js',            null],
+    ['pixi-live2d-display.min.js', 'Live2D 渲染器',       null],
   ];
-  for (const [file, label] of steps) {
+  for (const [file, label, after] of steps) {
     try {
       await loadScript(file);
+      if (after) after();
     } catch (e) {
       throw new Error(
         `<b>${label}</b> 没能加载。<br><code>${file}</code><br>` +
@@ -645,7 +737,8 @@ async function boot() {
   for (const n of names) {
     try {
       await loadModel(n);
-      hideOverlay();
+      // Core 版本不对时，那段说明要留着 —— 否则它一闪而过，等于没提示
+      if (!coreVersionWarned) hideOverlay();
       setStatus('待机', false);
       watchParentAudio();
       window.addEventListener('resize', fitStage);

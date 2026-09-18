@@ -69,25 +69,81 @@ npmmirror 的 unpkg 白名单明确禁止，换路径也没用，只能走 jsdel
 约 120 KB。任何一个是**几十到一两百字节**，那都是报错文本而不是 JS —— 直接
 `type pixi.min.js` 看它写了什么，别当作成功。
 
-## 2. Live2D Cubism Core 与示例模型（**必须你本人下载**）
+## 2. Live2D Cubism Core 与示例模型
 
-去官方下载页，选「Cubism SDK for Web」：
+### 2a. Cubism Core —— **必须用 5.2，不能用最新的 6.x**
+
+⚠️ **这是本项目耗时最久的一个坑，2026-09-18 花了很久才定位，别踩第二次。**
+
+Core 直接用官方托管的地址下载（不用注册、不用下 SDK 压缩包）：
+
+```bash
+cd assets/live2d
+curl -sL -o live2dcubismcore.min.js \
+  https://cubism.live2d.com/sdk-web/core/05/live2dcubismcore.min.js
+```
+
+正确的文件是 **207,155 字节**。这个地址是 Live2D 官方下载页自己的脚本里写死的
+（`https://cubism.live2d.com/sdk-web/js/download.js` 里的 `CUBISMCORE_PATHS`），
+属于官方「hosting use」用途，不是野链。
+
+**为什么不能用最新的**：`pixi-live2d-display 0.4.0` 是给 Cubism Core 4 写的，
+而 **Core 6 改了 Drawables 的字段名**：
+
+| | Core ≤5.2 | Core 6 |
+|---|---|---|
+| drawable 绘制顺序 | `drawables.renderOrders` | `drawables.drawOrders` |
+| 模型级绘制顺序 | —— | 新增 `model.renderOrders` + `getRenderOrders()` |
+
+框架读的是旧名字。装 Core 6 的表现分两段，**每段都极难查**：
+
+1. **先整页白屏**，控制台报
+   `Cannot read properties of undefined (reading '0') at doDrawModel`
+   —— 报错栈全在压缩过的框架内部，看着像模型坏了，其实模型一点问题没有。
+2. 补上兼容垫片后**不报错了，但模型变成一个几百像素的小点**。
+   画布上只有 633 个非透明像素（总像素 52 万），而 `model.getBounds()`、
+   缩放、贴图数量全部正常 —— 所有能想到的参数都是对的，就是画不出来。
+
+官方托管地址只有 Core 5.2（`05/`）和 Core 6（`06/`，即 `core/` 默认）两个，
+**没有 4.x**。5.2 仍然提供 `getDrawableRenderOrders`（旧名字），所以换上去就通。
+`live2d.html` 里的兼容垫片会自动让路（它只在旧名字不存在时才补）。
+
+**怎么确认换对了**：刷新后控制台应有
+
+```
+[CSM][I]Live2D Cubism Core version: 05.xx.xxxx
+```
+
+若是 `06.00.0001`，说明浏览器缓存里还是旧文件，换无痕窗口或加 `?v=N` 强刷。
+
+### 2b. 示例模型（**必须你本人下载**）
+
+模型和许可文件仍然要从官方 SDK 包里取。去官方下载页选「Cubism SDK for Web」：
 
 > https://www.live2d.com/download/cubism-sdk/
 
 需要注册 Live2D 账号并**同意许可条款**才能下载。这一步我不代做 —— 接受许可是
 你的法律行为，而且 SDK 包有几百 MB，本来也该由你决定放在哪。
 
-下载解压后从这个包里取三样东西：
+**注意：从最新 SDK 包里只取模型和许可文件，`Core/` 目录里的那个不要用**（那是
+Core 6，见 2a）。下载解压后取两样：
 
 | 从 SDK 包里取 | 放到 |
 |---|---|
-| `Core/live2dcubismcore.min.js` | `assets/live2d/live2dcubismcore.min.js` |
 | `Samples/TypeScript/Demo/Resources/Hiyori/` 整个目录 | `assets/live2d/models/Hiyori/` |
 | `LICENSE.txt`（或包里的许可文件） | `assets/live2d/LICENSE-Live2D.txt` |
 
 想多放几个模型就多拷几个目录，比如 `Haru/`、`Mao/`。**不用改任何代码** ——
 `app_sadtalker.py` 启动时会扫 `models/` 下所有 `*.model3.json` 并把清单注入页面。
+
+模型能不能被 Core 5.2 读，取决于 `.moc3` 的格式版本号（文件第 5 个字节）：
+
+| 版本号 | 含义 |
+|---|---|
+| 3 | Cubism 4 时代格式 —— **Hiyori 就是这个，Core 5.2 读得了** |
+| 5 / 6 | Cubism 5/6 格式 —— 新导出的人物模型可能是这个，用 5.2 读不了 |
+
+换自制模型后如果加载失败，先查这个字节。
 
 ---
 
