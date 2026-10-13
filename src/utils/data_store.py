@@ -12,7 +12,7 @@ import json
 import time
 import uuid
 from datetime import datetime, date, timedelta
-from threading import Lock
+from threading import RLock
 
 # 关键词表全项目只有 recommendation.py 那一份，这里不另建
 from src.utils.recommendation import VISITOR_PROFILE_DIMS, match_keywords
@@ -20,7 +20,7 @@ from src.utils.recommendation import VISITOR_PROFILE_DIMS, match_keywords
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), '..', '..', 'data')
 
-_w_lock = Lock()
+_w_lock = RLock()
 
 # ------------------------------------------------------------------
 # 基础读写
@@ -45,14 +45,16 @@ def _save_json(filename, data):
     _ensure_dir()
     path = os.path.join(DATA_DIR, filename)
     with _w_lock:
-        with open(path, 'w', encoding='utf-8') as f:
+        with open(path + '.tmp', 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(path + '.tmp', path)
 
 
 def _append_json(filename, record):
-    data = _load_json(filename)
-    data.append(record)
-    _save_json(filename, data)
+    with _w_lock:
+        data = _load_json(filename)
+        data.append(record)
+        _save_json(filename, data)
 
 
 # ------------------------------------------------------------------
@@ -60,30 +62,114 @@ def _append_json(filename, record):
 # ------------------------------------------------------------------
 
 def log_chat(user_message: str, assistant_reply: str,
-             model: str = '', voice: str = '', kb_used: bool = False,
+             model: str = '', voice: str = '',
              status: str = 'ok', error: str = '',
-             duration_ms: int = 0, username: str = '') -> str:
+             llm_ms: int = 0, tts_ms: int = 0, username: str = '',
+             images=None, spot: str = '') -> str:
     """记录一次对话，返回 log_id。
 
     username 为空串表示无法归属（未登录，或服务端被绕过调用）。
+
+    ── 耗时字段：2026-09-27 拆过，别退回单个 duration_ms ──────────────────
+    原来只有一个 `duration_ms`，名字听着像「这一轮总共花了多久」，实际它是在
+    **TTS 之前**结算的（app_sadtalker 的 log_chat 调用点在 TTS 与视频渲染**之前**），
+    所以它只等于「LLM + 看图」那一段。而本项目自己实测的两段大头都在它外面：
+    TTS 约 0.226 秒/字、视频渲染约 0.42 + 0.93×音频时长 —— 一条 300 字的回答，
+    真正让游客等待的是后面这两段，却一毫秒都没进这个数。照它做一个「平均响应
+    时间」指标卡，是系统性漏掉耗时最大的部分，评委拿秒表一量当场对不上。
+
+    现在拆成三条，各自只装自己那段：
+      · llm_ms  —— 出题到拿到文字（含多模态）；log_chat 时就有值
+      · tts_ms  —— 语音合成；log_chat 时就有值
+      · render_ms / total_ms —— 视频渲染 + 三段合计；**渲染发生在另一个 handler 里**
+        （render_video_handler，游客按了「生成视频」之后），所以这两条在 log_chat
+        时写不了，留 None，随后由 update_chat_log() 回填。
+    老记录里的 `duration_ms` 保持原样不动 —— 它的口径 = 现在的 llm_ms，
+    但**不要**在新代码里读它，也别把两者混在一个求平均的池子里。
+
+    另两个字段是 2026-09-25 加的，给后台「对话日志」用（原「运营数据」板块
+    2026-09-29 撤掉，它的汇总表并进了「对话日志」的「运营概况」）：
+      · images —— 游客本轮上传的图片**绝对路径**列表（data/uploads/... 下的持久副本；
+        存绝对路径是因为后台画廊要直接 isfile() 判存在，而这份日志只在本机读）。
+        ⚠️ 只存路径，**绝不存 base64**：chat_logs.json 是全量读写的
+        （见 _append_json：load + append + save），塞图进去会让这个文件
+        每轮都被完整重写一遍、几十兆起步，迟早写崩。
+      · spot —— 本轮自动配图命中的景点名（没配图就是空串）。它是「配图覆盖率」
+        唯一可统计的来源：在这之前配图是否命中既不进日志也不进画像。
+
+    ⚠️ 原来的 `kb_used` 字段 2026-09-27 删掉了。它自 2026-09-16 移除 RAG 之后
+    就被调用点**写死成 False**，后台「知识库命中」那一列因此恒显 0 却照常渲染 ——
+    是一个「指标在、数据假」的样板。没有检索就没有命中判定，这个字段不该存在。
     """
     log_id = uuid.uuid4().hex[:12]
+    imgs = [p for p in (images or []) if isinstance(p, str)]
     record = {
         'id': log_id,
         'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'date': str(date.today()),
         'username': username or '',
-        'user_message': user_message[:500],
-        'assistant_reply': assistant_reply[:500],
+        # Frontend history needs the complete conversation; UI summaries truncate separately.
+        'user_message': user_message,
+        'assistant_reply': assistant_reply,
         'model': model,
         'voice': voice,
-        'kb_used': kb_used,
         'status': status,
         'error': error[:200],
-        'duration_ms': duration_ms,
+        'llm_ms': llm_ms,
+        'tts_ms': tts_ms,
+        'render_ms': None,      # 由 update_chat_log() 在渲染结束后回填
+        'total_ms': None,       # 同上
+        'images': imgs,
+        'image_count': len(imgs),
+        'spot': spot or '',
     }
     _append_json('chat_logs.json', record)
     return log_id
+
+
+def update_chat_log(log_id: str, **fields) -> bool:
+    """按 id 回填一条已写的日志，返回是否找到。
+
+    存在的理由只有一个：**视频渲染在另一个 handler 里**。chat_handler 写完日志就
+    返回了（TTS 之后就把语音和 payload 交给前端），渲染是游客按「生成数字人视频」
+    才开始、几十秒后才结束的，那时 log_chat 早就返回了。没有这个回填口，
+    render_ms 永远没地方写，而「平均响应时间」就永远是错的。
+
+    传进来的字段名必须已经在 log_chat 的 record 里（render_ms / total_ms）。
+    找不到 id 就返回 False —— 不抛：渲染可能发生在应用重启之后，那时这条日志
+    属于上一个进程，丢掉它是正常的，不该让一个统计动作把渲染结果带崩。
+    """
+    if not log_id:
+        return False
+    logs = _load_json('chat_logs.json')
+    for rec in logs:
+        if rec.get('id') == log_id:
+            rec.update(fields)
+            _save_json('chat_logs.json', logs)
+            return True
+    return False
+
+
+def backfill_render_ms(log_id: str, render_ms: int) -> bool:
+    """回填视频渲染耗时，并据此结算这一轮的总耗时。
+
+    total = llm_ms + tts_ms + render_ms。三段分散在三处结算，只有走到这里才第一次
+    凑齐：llm_ms 在拿到文字时、tts_ms 在语音合成后、render_ms 在渲染结束。
+    **缺任何一段就不写 total_ms**（留 None），绝不拿部分和冒充总耗时 ——
+    那正是修复前的状态：一个名叫 duration_ms 的字段，实际只有 llm 那一段。
+    """
+    if not log_id or not render_ms:
+        return False
+    logs = _load_json('chat_logs.json')
+    for rec in logs:
+        if rec.get('id') == log_id:
+            rec['render_ms'] = int(render_ms)
+            parts = [rec.get('llm_ms'), rec.get('tts_ms'), rec['render_ms']]
+            if all(isinstance(p, (int, float)) for p in parts):
+                rec['total_ms'] = int(sum(parts))
+            _save_json('chat_logs.json', logs)
+            return True
+    return False
 
 
 def count_chat_logs(days: int = 7):
@@ -114,7 +200,23 @@ def get_chat_stats():
     total = len(logs)
     today = sum(1 for l in logs if l.get('date') == today_str)
     errors = sum(1 for l in logs if l.get('status') != 'ok')
-    with_kb = sum(1 for l in logs if l.get('kb_used'))
+    # 2026-09-25：「带图提问」（游客传了图）与「配图命中」（数字人自动配了景点照片）
+    # 两个计数。老记录没有这两个字段，用 .get 兜底，不会因为历史数据报错。
+    with_image = sum(1 for l in logs if l.get('image_count'))
+    with_illustration = sum(1 for l in logs if l.get('spot'))
+
+    # 耗时均值。**只统计「有这个字段」的记录**，不把缺字段的当 0 ——
+    # 老记录的 duration_ms 口径不同（= 现在的 llm_ms，且没有渲染那段），
+    # 混进来会把均值压低，得到一个谁也不信的漂亮数字。
+    # render_ms / total_ms 只对「按过生成视频」的回答有值，所以它的样本数远小于
+    # total，界面上必须把样本数一起显示出来，否则「平均 12 秒」会被误读成全站平均。
+    def _avg(key):
+        vals = [l[key] for l in logs if isinstance(l.get(key), (int, float))]
+        return round(sum(vals) / len(vals)) if vals else 0
+
+    llm_n = sum(1 for l in logs if isinstance(l.get('llm_ms'), (int, float)))
+    render_n = sum(1 for l in logs if isinstance(l.get('render_ms'), (int, float)))
+    total_n = sum(1 for l in logs if isinstance(l.get('total_ms'), (int, float)))
 
     # 每日趋势 (最近 30 天)
     by_date = {}
@@ -131,7 +233,11 @@ def get_chat_stats():
     top_questions = [{'q': q, 'n': n} for q, n in questions.most_common(10)]
 
     return {
-        'total': total, 'today': today, 'errors': errors, 'with_kb': with_kb,
+        'total': total, 'today': today, 'errors': errors,
+        'with_image': with_image, 'with_illustration': with_illustration,
+        'avg_llm_ms': _avg('llm_ms'), 'llm_samples': llm_n,
+        'avg_render_ms': _avg('render_ms'), 'render_samples': render_n,
+        'avg_total_ms': _avg('total_ms'), 'total_samples': total_n,
         'daily_trend': trend, 'top_questions': top_questions,
     }
 
@@ -140,17 +246,135 @@ def get_chat_stats():
 # 游客反馈
 # ------------------------------------------------------------------
 
-def save_feedback(chat_log_id: str, rating: int, comment: str = ''):
-    """保存一条反馈"""
+def save_feedback(chat_log_id: str, rating: int, comment: str = '',
+                  username: str = '', public: bool = False, *, spot: str = ''):
+    """保存一条反馈。spot 是这条评论针对的景点名，空串表示全站。
+
+    设成 keyword-only（那个 *）是为了不动现有三个调用点的位置参数：
+    后台使用反馈、public_reviews.publish_review、以及测试。
+    """
+    if rating not in (1, 2, 3, 4, 5):
+        raise ValueError('评分必须为 1～5 分')
+    comment = (comment or '').strip()
+    if public and (not username or not comment or len(comment) > 500):
+        raise ValueError('请登录并填写 1～500 字的评论')
     record = {
         'id': uuid.uuid4().hex[:8],
         'chat_log_id': chat_log_id,
         'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'rating': rating,
         'comment': comment[:500],
+        'username': username,
+        'public': public,
+        'spot': (spot or '').strip(),
     }
     _append_json('feedback.json', record)
     return record['id']
+
+
+def get_public_feedback(spot: str = ''):
+    """仅公开游客主动发布的评论；旧版使用反馈继续留在管理后台。
+
+    spot 为空 = 全站总流，**包含**各景点评论；传景点名 = 只返回该景点的评论。
+    2026-10-08 之前的记录根本没有 'spot' 键，.get('spot') 拿到 None，
+    所以它们只会进全站那条，不会被任何景点误收。
+    """
+    items = [item for item in _load_json('feedback.json') if item.get('public')]
+    if spot:
+        items = [item for item in items if item.get('spot') == spot]
+    return list(reversed(items))
+
+
+def get_feedback_detail(feedback_id):
+    return next((f for f in _load_json('feedback.json') if f['id'] == feedback_id and f.get('public')), None)
+
+
+def get_spot_feedback_summary(spot):
+    """某个景点的评价汇总 = 公开评论 + 游客在聊天里打的星（两路合并）。
+
+    spot 为空 → None（「全站评价」那块不显示汇总）。没有数据时返回全 0，不抛。
+
+    ⚠️ 聊天评分那一路**必须**用 `not f.get('public')` 判，不能写 `== False`：
+       现存的老记录连 'public' 键都没有（真实数据 2 条，键只有
+       chat_log_id / comment / id / rating / timestamp），写成 `== False`
+       会把它们全漏掉 —— 表现是聊天那一路恒为 0，页面上完全看不出来。
+
+    聊天评分记录自身不带 spot，只能顺着 chat_log_id 去 chat_logs.json 找那条
+    日志的 spot。那个 spot 是「本轮自动配图命中的第一个景点」，不是游客明确
+    点评的景点 —— 是一条弱关联，界面上因此把两路条数分开写。
+
+    老日志同样没有 'spot' 键（真实数据 6 条），所以一律 `.get('spot') or ''`。
+    """
+    spot = (spot or '').strip()
+    if not spot:
+        return None
+
+    def _rating(rec):
+        r = rec.get('rating')
+        return r if isinstance(r, int) and not isinstance(r, bool) and 1 <= r <= 5 else None
+
+    items = _load_json('feedback.json')
+    reviews = [f for f in items if f.get('public') and (f.get('spot') or '') == spot]
+
+    rated = [f for f in items if not f.get('public')]
+    wanted = {(f.get('chat_log_id') or '') for f in rated}
+    wanted.discard('')
+    chat = []
+    if wanted:
+        # 没有非公开记录就整个跳过 —— chat_logs.json 有 6MB，能不读就不读。
+        spot_of = {rec['id']: (rec.get('spot') or '')
+                   for rec in _load_json('chat_logs.json') if rec.get('id') in wanted}
+        chat = [f for f in rated if spot_of.get(f.get('chat_log_id') or '') == spot]
+
+    ratings = [r for r in (_rating(f) for f in reviews + chat) if r is not None]
+    return {
+        'spot': spot,
+        'total': len(ratings),
+        'avg': round(sum(ratings) / len(ratings), 2) if ratings else 0.0,
+        'review_count': len(reviews),
+        'rating_count': len(chat),
+        # 形状与 get_feedback_stats() 的 distribution 一致：字符串键 '1'..'5'
+        'distribution': {str(n): ratings.count(n) for n in range(1, 6)},
+    }
+
+
+def vote_feedback(feedback_id, username, vote):
+    """每人一票；重复点击取消，选择另一方向则切换。"""
+    if not username:
+        raise ValueError('请先登录后再评价')
+    if vote not in ('up', 'down'):
+        raise ValueError('无效的评价')
+    with _w_lock:
+        items = _load_json('feedback.json')
+        record = next((f for f in items if f['id'] == feedback_id and f.get('public')), None)
+        if record is None:
+            raise ValueError('该评论已不存在，请刷新')
+        votes = record.setdefault('votes', {})
+        if votes.get(username) == vote:
+            del votes[username]
+        else:
+            votes[username] = vote
+        _save_json('feedback.json', items)
+        return record
+
+
+def reply_feedback(feedback_id, username, comment):
+    if not username:
+        raise ValueError('请先登录后再回复')
+    comment = (comment or '').strip()
+    if not comment or len(comment) > 500:
+        raise ValueError('回复请输入 1～500 个字符')
+    with _w_lock:
+        items = _load_json('feedback.json')
+        record = next((f for f in items if f['id'] == feedback_id and f.get('public')), None)
+        if record is None:
+            raise ValueError('该评论已不存在，请刷新')
+        record.setdefault('replies', []).append({
+            'id': uuid.uuid4().hex, 'username': username, 'comment': comment,
+            'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        })
+        _save_json('feedback.json', items)
+        return record
 
 
 def count_feedback(days: int = 30):
@@ -203,7 +427,9 @@ def log_daily_stat():
         'chat_count': stats['today'],
         'total_chats': stats['total'],
         'error_count': stats['errors'],
-        'kb_usage': stats['with_kb'],
+        # kb_usage 2026-09-27 删：RAG 移除后它恒为 0（见 log_chat 的说明）
+        'avg_llm_ms': stats['avg_llm_ms'],
+        'avg_total_ms': stats['avg_total_ms'],
         'feedback_count': get_feedback_stats()['count'],
     }
     existing = _load_json('daily_stats.json')
@@ -289,14 +515,51 @@ _FEEDBACK_TOPICS = {
     "赞美表扬": ["好", "棒", "赞", "不错", "喜欢", "厉害", "方便", "感谢", "加油"],
 }
 
+# ⚠️★ 这是全项目**第三份**景点关键词表，与 recommendation.ATTRACTION_KEYWORDS
+# 和 scenic_map.html 里那份副本三足鼎立。它不 import、不注入、不参与
+# VISITOR_PROFILE_DIMS —— **没有任何机制会让它跟着另外两份走**。改景点名时
+# 漏掉这一张，后台「反馈分析 → 景点关联」会一直显示旧景点名，而且是永久性的，
+# 没有任何报错。历史上它就掉过一次队（上一座景区时期，键名还写着「佛手广场」，
+# 而权威源早已改名「天下第一掌」，同一批评论在两个后台面板里显示成两个景点）。
+# 换景区时请把这里和 recommendation.py 的 ATTRACTION_KEYWORDS 一起改。
+#
+# ⚠️ 本表**不受 recommendation.MIN_KEYWORD_LEN 保护** —— 见 get_feedback_analysis
+# 里的 `if kw in comment`，裸子串匹配，没有长度检查。上一版这里写着单字 "佛"，
+# 而万佛寺的评论几乎条条含「佛」字，那样会让「大雄宝殿」永远赢过别的景点。
+# 所以：**本表一律不得出现单字词，也不得出现「万佛」「万佛寺」「佛寺」「寺」**，
+# 否则寺名本身就会命中，归类彻底失真。
+#
+# 本表比 ATTRACTION_KEYWORDS 多两条**非景点**标签（门票价格 / 餐饮服务）——
+# 这是它与权威源刻意的差异，不是遗漏。它统计的是「评论在抱怨什么」，
+# 服务和票价也是要被统计的一类，别为了「对齐」把这两条抹掉。
 _FEEDBACK_ATTRACTIONS = {
-    "灵山大佛": ["大佛", "佛", "青铜", "佛像", "抱佛脚"],
-    "灵山梵宫": ["梵宫", "艺术", "吉祥颂", "琉璃", "木雕"],
-    "九龙灌浴": ["九龙", "灌浴", "喷泉", "诞生"],
-    "五印坛城": ["坛城", "藏传", "转经", "经筒"],
-    "祥符禅寺": ["禅寺", "古刹", "玄奘", "撞钟", "银杏", "古井"],
-    "佛手广场": ["佛手", "天下第一掌", "弥勒"],
-    "门票价格": ["门票", "价格", "票价", "贵", "便宜", "值不值"],
+    "山门": ["山门", "入口"],
+    "放生池·观音岛": ["放生池", "观音岛", "锦鲤", "喂鱼"],
+    "天王殿": ["天王殿", "弥勒", "红墙", "拱桥"],
+    "大雄宝殿": ["大雄宝殿", "七如来", "龙柱", "清明上河图"],
+    # 顺序同样照抄素材文档 4.2 的路线顺序（与 recommendation / 地图一致）。
+    # 词条内容与本表刻意保留的差异无关，见上方说明；这里只说键名顺序 ——
+    # 顺序只影响同票数时的展示先后，跟着权威表走能省掉一次「怎么不一样」的排查。
+    "五观堂·万缘斋": ["五观堂", "万缘斋", "素斋", "自助餐"],
+    # 万佛殿 2026-09-23 从本表删除（已不在景点表里，留着会在后台显示一个不存在的
+    # 景点名 —— 正是上面说的「掉队」的病征，只是这次是主动改的）。
+    "石松古寺": ["石松寺", "法真松碑", "天石和尚", "龙爪松"],
+    "入不二门牌坊": ["入不二门", "牌坊", "不二法门"],
+    # ↓ 8 个 2026-09-23 新增景点。词条与权威源一样取窄（多数就一个名字）：
+    #   本表是裸子串匹配，"素食"、"客堂"、"讲堂" 这类泛词会让一条泛泛的评论
+    #   同时落进好几个景点，后台的「景点关联」排行就没了区分度。
+    #   ⚠️ 上客堂 / 尊客堂 刻意**不共用**「客堂」，理由同 recommendation.py。
+    "罗汉园": ["罗汉园"],
+    "弘法楼": ["弘法楼"],
+    "上客堂": ["上客堂"],
+    "尊客堂": ["尊客堂"],
+    "迎宾楼": ["迎宾楼"],
+    "万福讲堂": ["万福讲堂"],
+    "中医慈善堂": ["中医慈善堂", "慈善堂"],
+    "素食餐厅": ["素食餐厅", "素食"],
+    # ⚠️ 这里原本写作 "贵" —— 单字，且不受 MIN_KEYWORD_LEN 保护（见上方说明）。
+    # 它会把「宝贵」「贵州」「贵重」全部算成在抱怨票价。改成两字词。
+    "门票价格": ["门票", "价格", "票价", "收费", "太贵", "好贵", "值不值", "划算", "便宜"],
     "餐饮服务": ["素斋", "吃饭", "餐厅", "好吃", "餐饮", "食物", "饮料"],
 }
 

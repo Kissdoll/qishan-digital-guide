@@ -40,6 +40,14 @@ MIN_QUESTIONS_FOR_PROFILE = 3    # 提问数少于此值不展示、不注入 pr
 SUMMARY_EVERY = 10               # 每积累 N 题，调一次千问重新总结
 TOP_CATEGORIES = 3               # 画像里展示/注入的兴趣类别个数
 
+# 画像摘要用哪个模型。**必须显式钉死一个快档，不能靠 LLMTalker.default_model。**
+# 原因：maybe_summarize 是**同步**跑在聊天热路径上的（app_sadtalker.py 在 TTS 之前
+# 调它），也就是游客每 10 题里有一次要多等一个 LLM 往返才听到语音。而它是唯一不传
+# model 的调用点 —— 一旦有人把 default_model 调到旗舰档，这里会跟着变慢，而且从这
+# 行代码上看不出来任何异常。钉死它就切断这条隐性耦合。
+# 型号须与 llm_talker._MODEL_EXTRA 里登记的一致。
+PROFILE_MODEL = 'qwen-flash'
+
 
 # ------------------------------------------------------------------
 # 基础读写
@@ -266,6 +274,7 @@ def maybe_summarize(username, llm, every=SUMMARY_EVERY, force=False):
 
     try:
         summary = llm.test(messages=[{'role': 'user', 'content': prompt}],
+                           model=PROFILE_MODEL,
                            temperature=0.5, top_p=0.8, max_tokens=150)
         summary = (summary or '').strip()
         if not summary:

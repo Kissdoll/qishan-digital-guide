@@ -6,10 +6,22 @@ import os
 import json
 import hashlib
 import uuid
+import re
+from threading import RLock
+from functools import wraps
 from datetime import datetime
 from typing import Optional, Tuple
 
 AUTH_FILE = os.path.join(os.path.dirname(__file__), '..', '..', 'data', 'users.json')
+_auth_lock = RLock()
+
+
+def _locked(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        with _auth_lock:
+            return fn(*args, **kwargs)
+    return wrapped
 
 
 def _hash(password: str) -> str:
@@ -28,24 +40,43 @@ def _load() -> dict:
 
 def _save(data: dict):
     os.makedirs(os.path.dirname(AUTH_FILE), exist_ok=True)
-    with open(AUTH_FILE, 'w', encoding='utf-8') as f:
+    with open(AUTH_FILE + '.tmp', 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(AUTH_FILE + '.tmp', AUTH_FILE)
 
 
-def register(username: str, password: str, role: str = 'user') -> Tuple[bool, str]:
+@_locked
+def register(username: str, password: str, role: str = 'user',
+             phone: str = '', email: str = '') -> Tuple[bool, str]:
     """注册新用户。返回 (成功, 消息)"""
     username = username.strip()
     if not username or len(username) < 2:
         return False, "用户名至少 2 个字符"
     if not password or len(password) < 4:
         return False, "密码至少 4 位"
+    phone = (phone or '').strip()
+    email = (email or '').strip().casefold()
+    if not re.fullmatch(r'1[3-9]\d{9}', phone):
+        return False, "请填写有效的 11 位手机号码"
+    if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
+        return False, "请填写有效的邮箱地址"
+    if len({username.casefold(), phone, email}) != 3:
+        return False, "账号不能与电话号码或邮箱相同"
 
     users = _load()
     if username in users:
         return False, f"用户「{username}」已存在"
+    identifiers = {username.casefold(), phone, email}
+    for name, existing in users.items():
+        occupied = {name.casefold(), existing.get('phone', '').casefold(),
+                    existing.get('email', '').casefold()} - {''}
+        if identifiers & occupied:
+            return False, "账号、电话号码或邮箱已被使用"
 
     users[username] = {
         'password': _hash(password),
+        'phone': phone,
+        'email': email,
         'role': role,
         'id': uuid.uuid4().hex[:8],
         'created_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
@@ -56,15 +87,21 @@ def register(username: str, password: str, role: str = 'user') -> Tuple[bool, st
     return True, "注册成功，请登录"
 
 
+@_locked
 def login(username: str, password: str) -> Tuple[bool, str, Optional[dict]]:
     """登录。返回 (成功, 消息, 用户信息或None)"""
     username = username.strip()
     if not username or not password:
-        return False, "请输入用户名和密码", None
+        return False, "请输入账号、电话号码或邮箱及密码", None
 
     users = _load()
-    if username not in users:
-        return False, "用户名不存在", None
+    identifier = username.casefold()
+    matches = [name for name, info in users.items()
+               if identifier in {name.casefold(), info.get('phone', '').casefold(),
+                                 info.get('email', '').casefold()}]
+    if len(matches) != 1:
+        return False, "账号不存在或登录标识冲突，请联系管理员", None
+    username = matches[0]
 
     user = users[username]
     if user['password'] != _hash(password):
@@ -90,6 +127,7 @@ def login(username: str, password: str) -> Tuple[bool, str, Optional[dict]]:
     }
 
 
+@_locked
 def ensure_admin():
     """确保至少有一个管理员账号存在 + 补齐旧用户缺失字段"""
     users = _load()
@@ -139,6 +177,7 @@ def list_users() -> list:
     return result
 
 
+@_locked
 def change_password(username: str, old_password: str, new_password: str) -> Tuple[bool, str]:
     """修改密码。返回 (成功, 消息)"""
     username = username.strip()
@@ -162,6 +201,7 @@ def change_password(username: str, old_password: str, new_password: str) -> Tupl
     return True, "密码修改成功"
 
 
+@_locked
 def delete_user(username: str) -> bool:
     """删除用户（管理员功能）"""
     users = _load()
@@ -174,6 +214,7 @@ def delete_user(username: str) -> bool:
     return False
 
 
+@_locked
 def ban_user(username: str) -> Tuple[bool, str]:
     """封禁用户"""
     users = _load()
@@ -188,6 +229,7 @@ def ban_user(username: str) -> Tuple[bool, str]:
     return True, f"已封禁「{username}」"
 
 
+@_locked
 def unban_user(username: str) -> Tuple[bool, str]:
     """解封用户"""
     users = _load()
@@ -200,6 +242,7 @@ def unban_user(username: str) -> Tuple[bool, str]:
     return True, f"已解封「{username}」"
 
 
+@_locked
 def cleanup_inactive(days: int = 40) -> Tuple[int, list]:
     """删除 N 天未登录的普通用户。返回 (删除数, 用户名列表)"""
     users = _load()
@@ -228,6 +271,6 @@ def cleanup_inactive(days: int = 40) -> Tuple[int, list]:
     return len(to_delete), to_delete
 
 
-def add_user_by_admin(username: str, password: str) -> Tuple[bool, str]:
+def add_user_by_admin(username: str, password: str, phone: str = '', email: str = '') -> Tuple[bool, str]:
     """管理员新增用户（跳过注册长度检查，使用默认密码）"""
-    return register(username, password, role='user')
+    return register(username, password, role='user', phone=phone, email=email)
