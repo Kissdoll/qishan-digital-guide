@@ -2,7 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>灵山胜境 · 景区地图</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>旗山万佛寺 · 景区地图</title>
 <style>
   html, body { height: 100%; margin: 0; }
   body {
@@ -31,13 +32,19 @@
   .seg button:hover { border-color: #9bb08f; }
   .seg button.on { background: #2f7d4f; border-color: #2f7d4f; color: #fff; }
 
-  #list { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  /* padding-top 给 4px：非 0 才行 —— #list 是 overflow-y:auto，首项顶边的
+     focus 外框（2px 粗 + 2px offset = 4px）会被这个滚动容器裁掉，
+     键盘用户 Tab 到第一项时看不出焦点在哪。别把 4px 改回 0。 */
+  #list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 8px; }
   .item {
     padding: 9px 10px; border-radius: 6px; cursor: pointer;
     font-size: 13px; display: flex; align-items: center; gap: 9px; transition: background .12s;
   }
   .item:hover { background: #eef4ec; }
   .item.on { background: #e3efe2; }
+  /* 只用 :focus-visible —— 鼠标点完不留框，键盘 Tab 才看得见。
+     不加裸 :focus 规则，那会让鼠标点击也留一圈框。 */
+  .item:focus-visible, .card:focus-visible { outline: 2px solid #2f7d4f; outline-offset: 2px; }
   .item .dot {
     width: 21px; height: 21px; flex: 0 0 21px; border-radius: 50%;
     background: #2f7d4f; color: #fff; font-size: 11.5px;
@@ -47,6 +54,102 @@
   .item.pending { color: #93a08e; }
   .item .meta { font-size: 11px; color: #9aa695; margin-top: 1px; }
   .item .cal { margin-left: auto; font-size: 10px; color: #2f7d4f; }
+
+  /* ---------- 路线高亮 ----------
+     数字人讲某条路线时，把这条路线上的景点按站序标出来。
+     高亮**只用三个通道**：行首序号徽标、左侧 inset 阴影、文字色。
+     刻意不用 background —— .item.on（当前定位到的那个景点）已经占着这个通道，
+     而两者会同时出现（讲路线时游客照样可以点单个景点、问答联动照样定位），
+     抢同一个通道就分不清「这是路线站点」还是「这是当前定位」。
+     ⚠️ 上面 .item .dot 那两条是**历史遗留的死规则**，renderList 从不生成 .dot，
+        别把它和这里的 .order 搞混。 */
+  .item.route { box-shadow: inset 3px 0 0 #d98b2b; color: #8a5a12; }
+  .item.route .thumb { opacity: .7; }
+  .item .order {
+    width: 21px; height: 21px; flex: 0 0 21px; border-radius: 50%;
+    background: #d98b2b; color: #fff; font-size: 11.5px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #routeBar {
+    display: none; margin: 0 12px 10px; padding: 7px 10px;
+    align-items: center; gap: 7px; font-size: 12px;
+    background: #fdf4e6; border: 1px solid #f0d6a8; color: #8a5a12; border-radius: 6px;
+  }
+  #routeBar.show { display: flex; }
+  #routeBar #routeBarText { flex: 1; font-weight: 600; }
+  #routeBar button {
+    flex: 0 0 auto; border: 1px solid #e2c48c; background: #fff; color: #8a5a12;
+    padding: 2px 8px; border-radius: 4px; cursor: pointer;
+    font-size: 11px; font-family: inherit;
+  }
+
+  /* ---------- 承载压力推演（模块三的降级版） ----------
+     一张可以自己拨的时间轴 + 一个**自造**的压力值。不接真实客流数据、
+     不画折线、不做坐标距离运算。三个诚实性要件写在 HTML 那段注释里。 */
+  #flowCard {
+    margin: 0 12px 10px; padding: 7px 10px; flex: 0 0 auto;
+    background: #f7f9f6; border: 1px solid #e2e8e0; border-radius: 6px;
+    font-size: 11.5px; color: #4a5a45;
+  }
+  /* 地图初始化后由 renderFlowLayer 打开。 */
+  #flowCard.hidden { display: none; }
+  #flowCard .fl-head { display: flex; align-items: center; gap: 6px; font-weight: 600; color: #23301f; }
+  #flowCard #flowClock { margin-left: auto; color: #2f7d4f; font-variant-numeric: tabular-nums; }
+  #flowRange { display: block; width: 100%; margin: 5px 0 4px; accent-color: #2f7d4f; }
+  #flowCard .fl-row { display: flex; align-items: center; gap: 9px; }
+  .fl-leg { display: inline-flex; align-items: center; gap: 3px; }
+  .fl-leg i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  /* ⚠️ 这三条**必须**写全 `.fl-leg i`，一个前缀都不能省。
+     省成 `.lv1{background:#d98b2b}` 的话，下面的列表行 `.fl.lv1` 也带 lv1 类，
+     会被同一条规则连 background 一起命中 —— 而这条规则要是再顺手给了
+     color，文字和背景就同色（实测 rgb(192,57,43) on rgb(192,57,43)），
+     字直接看不见，页面上不报任何错。 */
+  .fl-leg i.lv0 { background: #2f7d4f; }
+  .fl-leg i.lv1 { background: #d98b2b; }
+  .fl-leg i.lv2 { background: #c0392b; }
+  #flowNow {
+    margin-left: auto; padding: 2px 8px; font-size: 11px; cursor: pointer;
+    border: 1px solid #d6ded4; background: #fff; color: #4a5a45;
+    border-radius: 4px; font-family: inherit;
+  }
+  #flowTip { margin-top: 4px; color: #7d8a78; line-height: 1.45; }
+  #flowCard .fl-src { margin-top: 3px; font-size: 10.5px; color: #9aa695; line-height: 1.4; }
+
+  /* 列表行里的压力读数。**只走左边框 + 文字色两个通道，不铺背景** ——
+     与 .item.route 同一套约定（铺整行会跟 .item.on / .item.route 抢通道，
+     15 行全带底色也吵）。 */
+  .item .fl {
+    margin-left: auto; flex: 0 0 auto; padding-left: 6px;
+    border-left: 3px solid #2f7d4f; color: #2f7d4f;
+    font-size: 11px; line-height: 1.2;
+  }
+  .item .fl.lv1 { border-left-color: #d98b2b; color: #8a5a12; }
+  .item .fl.lv2 { border-left-color: #c0392b; color: #c0392b; }
+
+  /* 地图上的推演环。⚠️ radius 是**屏幕像素**（Leaflet Path 的固有行为），
+     导览图缩到 -2 时环会相对底图变大 —— 图钉也是这样，不是 bug。
+     所以看效果要看整页图，别只看特写。
+     呼吸动画只是让「这是活的推演」看得出来：15 个环分 4 个相位错开，
+     同频闪会像整块画布在抖。
+     ⚠️ 相位规则写成 `.fl-halo.fl-ph1`（两个类）而不是 `.fl-ph1`：后者与
+        `.fl-halo` 同特异性，谁赢只看源码先后 —— 那是会静默失效的写法。 */
+  .fl-ring { stroke: none; }
+  .fl-core { stroke: rgba(255,255,255,.75); stroke-width: 1; }
+  @keyframes flBreath { 0%, 100% { fill-opacity: .34; } 50% { fill-opacity: .72; } }
+  .fl-halo { animation: flBreath 3.6s ease-in-out infinite; }
+  .fl-halo.fl-ph1 { animation-delay: .9s; }
+  .fl-halo.fl-ph2 { animation-delay: 1.8s; }
+  .fl-halo.fl-ph3 { animation-delay: 2.7s; }
+
+  /* 常驻角标：全局唯一一处「这是假数据」的常驻声明，删不得。
+     放左下角，避开 #banner（顶部居中）、Leaflet 缩放按钮（左上）和版权条（右下）。 */
+  #flowBadge {
+    position: absolute; left: 12px; bottom: 24px; z-index: 900; display: none;
+    padding: 3px 9px; border-radius: 999px;
+    background: rgba(35,48,31,.74); color: #fff; font-size: 11px; line-height: 1.5;
+    pointer-events: none; user-select: none; -webkit-user-select: none;
+  }
+  #flowBadge.show { display: block; }
 
   /* ---------- 标定 ---------- */
   #ops { border-top: 1px solid #e2e8e0; padding: 10px 12px; }
@@ -136,8 +239,14 @@
   }
   #galBtn:hover { border-color: #9bb08f; background: #f4f8f2; }
 
+  /* ⚠️ z-index 必须高过 Leaflet 的控制器。
+     leaflet.css 里 .leaflet-top/.leaflet-bottom 是 z-index:1000，原来这里是 950，
+     于是缩放按钮（+/−）**画在图册标题上面**，把「图册·共 15 处」压掉一截。
+     实测（2026-09-27，tools/_shots/_gal_standalone.py）：900x600 下那张截图上
+     左上角就是 Leaflet 那对加减号盖在图册头上。改 z-index 是本地改动，
+     不用碰 Leaflet 的 pane/control。 */
   #gallery {
-    position: absolute; inset: 0; z-index: 950; display: none;
+    position: absolute; inset: 0; z-index: 1100; display: none;
     flex-direction: column; background: #f5f7f5;
   }
   #gallery.show { display: flex; }
@@ -154,11 +263,35 @@
     border-radius: 6px; font-family: inherit;
   }
   #gClose:hover { border-color: #9bb08f; }
+  /* ⚠️ grid-auto-rows: max-content 这一行是**修 bug 的**，删掉图册就废了。
+
+     原本只有 align-content:start，看着像能兜住行高，其实兜不住：
+     .card 带 overflow:hidden（那是为了按 border-radius 裁图片圆角，不能删），
+     而「滚动容器」在 grid 里的**最小贡献是 0** —— 于是 auto 行的高度不是被
+     图片（118px）撑开的，而是拿容器剩下那点高度**15 行均分**：
+        · 374x844 的手机：438px 容器 → 每行 16.09px
+        · 900x600 的桌面：549px 容器 → 每行 95px
+     图片被裁成一条、名字和介绍整块看不见，而且**因为不溢出，连滚动条都不出现** ——
+     这就是「图册看不到」。align-content 和 min-height 都试过，都不是它。
+
+     显式写 max-content 就把 auto 行的最小尺寸从「0」换成「内容高度」。
+     实测（tools/_shots/_gal_toggle.py，一次渲染内单属性来回切）：
+     加上 → 行高 196.6px、可滚 = True；去掉 → 回到 16.09px、可滚 = False。 */
   #gGrid {
-    flex: 1; overflow-y: auto; padding: 14px;
+    flex: 1; min-height: 0; overflow-y: auto; padding: 14px;
     display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 12px;
+    grid-auto-rows: max-content;
     align-content: start;
+    /* 滚动条显式画出来。默认的 overlay 滚动条不滚就不显形，
+       用户看到的是「一片照片堆着、不知道下面还有」。 */
+    scrollbar-width: thin; scrollbar-color: #b6c3ae #eef1ec;
   }
+  #gGrid::-webkit-scrollbar { width: 12px; }
+  #gGrid::-webkit-scrollbar-track { background: #eef1ec; border-radius: 6px; }
+  #gGrid::-webkit-scrollbar-thumb {
+    background: #b6c3ae; border-radius: 6px; border: 3px solid #eef1ec;
+  }
+  #gGrid::-webkit-scrollbar-thumb:hover { background: #9bb08f; }
   .card {
     background: #fff; border: 1px solid #e2e8e0; border-radius: 8px;
     overflow: hidden; cursor: pointer; transition: .15s;
@@ -180,17 +313,226 @@
     display: -webkit-box; line-clamp: 3; -webkit-line-clamp: 3;
     -webkit-box-orient: vertical; overflow: hidden;
   }
+
+  /* ---------- 底部抽屉的把手（只在窄屏出现） ---------- */
+  #drawerHandle {
+    display: none; align-items: center; gap: 7px;
+    padding: 0 14px; height: 44px; flex: 0 0 44px;
+    font-size: 13px; font-weight: 600; color: #4a5a45;
+    cursor: pointer; user-select: none; -webkit-user-select: none;
+    border-bottom: 1px solid #eef1ec;
+  }
+  /* ⚠️ 「展开／收起」这几个字和箭头**必须分成两个 span**：它们原来同住一个 .chev，
+     而下面那条 rotate(180deg) 转的是**整个 span** —— 抽屉一展开，文字跟着倒过来，
+     看上去就是一排倒着的字（2026-09-29 用户报的「展开按钮倒置了」，实测
+     matrix(-1,0,0,-1,0,0) 正是落在包着文字的那个 span 上）。
+     现在旋转只作用于 .chev（里面只剩箭头），文字用 ::before 换词、永不参与 transform。 */
+  #drawerHandle .lbl { margin-left: auto; }
+  #drawerHandle .lbl::before { content: '展开'; }
+  #side:not(.collapsed) #drawerHandle .lbl::before { content: '收起'; }
+  #drawerHandle .chev { font-size: 11px; color: #9aa695;
+                        transition: transform .2s ease; }
+  #side:not(.collapsed) #drawerHandle .chev { transform: rotate(180deg); }
+
+  /* =========================================================================
+     移动端（≤640px）—— 地图占满 + 底部抽屉
+     =========================================================================
+     ⚠️ 这里的媒体查询是按 **iframe 自己的宽度** 判的，不是设备宽度 ——
+        这份 HTML 是塞在 srcdoc iframe 里跑的，媒体查询用的是 iframe 的视口。
+        实测：iframe 宽 183px 时 matchMedia('(max-width:640px)') 就是 true。
+        所以阈值 640 配的是「iframe 够不够宽摆下 268px 侧栏 + 一张地图」，
+        而不是「这是不是手机」。（顺带：iframe 里写 <meta viewport> 不生效，
+        所以这里没写，也不用写。）
+
+     改之前实测：390px 设备上容器只有 273px 宽（Gradio 那边 70%），
+     iframe 因此只有 183px；而 #side 是写死的 268px、且 flex:0 0 268px 不许缩
+     → #mapwrap 被挤成**宽度 0**，整张地图是空白的。
+
+     抽屉用**推挤式**（改 flex 方向 + 高度），不用 position:fixed 浮层：
+     浮层会盖住 Leaflet 的缩放按钮、版权条和图钉气泡。 */
+  @media (max-width: 640px) {
+    body { flex-direction: column; overflow: hidden; }
+
+    /* 地图在上、占满剩余；min-height 兜住「抽屉展开时把地图压没」 */
+    #mapwrap { order: 1; flex: 1 1 auto; min-height: 200px; }
+
+    /* 抽屉在下。高度百分比是相对 body（=iframe 高度）算的 */
+    #side {
+      order: 2;
+      width: 100%; flex: 0 0 auto;
+      height: 42%; max-height: 46%;
+      border-right: 0; border-top: 1px solid #e2e8e0;
+      border-radius: 14px 14px 0 0;
+      box-shadow: 0 -6px 18px rgba(0, 0, 0, .10);
+      transition: height .22s ease;
+    }
+    /* 收起态：只剩一根把手。高度必须与 #drawerHandle 的 flex-basis 一致，
+       否则把手会被裁掉一截、「点不到」而看不出为什么。 */
+    #side.collapsed { height: 44px; }
+    #side.collapsed #list,
+    #side.collapsed .sub,
+    #side.collapsed h1,
+    #side.collapsed .seg,
+    #side.collapsed #routeBar,
+    #side.collapsed #flowCard,
+    #side.collapsed #ops { display: none; }
+
+    #drawerHandle { display: flex; }
+    /* 触摸滚动：iOS 上不加这条，列表滚起来会「粘」住主文档 */
+    #list { overflow-y: auto; -webkit-overflow-scrolling: touch; }
+
+    /* ---------- 图册：窄屏整屏铺开，向下排、可滚 ----------
+       #gallery 平时是 #mapwrap 里 position:absolute; inset:0，窄屏下那只覆盖
+       「地图那半屏」，底下抽屉还露着 —— 图册只剩三百来像素高。
+       窄屏改 position:fixed 就是**整个 iframe 视口**（body 上推挤式抽屉留在
+       文档流里，fixed 的图册盖在它上面），配合 #gHead 收窄，卡片能多露两张。
+       #mapwrap 及其祖先都没有 transform/filter，fixed 不会被劫持成 absolute。 */
+    #gallery { position: fixed; inset: 0; }
+    #gGrid {
+      /* 每个景点独占一行，行高由内容撑开，最后一项也能滚动到达。 */
+      grid-template-columns: minmax(0, 1fr);
+      padding: 10px; gap: 10px;
+      -webkit-overflow-scrolling: touch;
+    }
+    /* 标题条压成一行：320px 上「点任意一张，地图会定位过去」会折成第二行，
+       把标题条顶到 67px。这里让它单行 + 省略号，不删文案。 */
+    #gHead { padding: 8px 12px; gap: 8px; font-size: 12.5px; flex-wrap: nowrap; }
+    #gHead .tip { font-size: 11px; white-space: nowrap; overflow: hidden;
+                  text-overflow: ellipsis; min-width: 0; }
+    #gClose { padding: 5px 12px; flex: 0 0 auto; }
+    .card img, .card .nopic { height: auto; aspect-ratio: 4 / 3; }
+    .card .ds { display: block; font-size: 13px; }
+  }
+
+  /* 与登录页共用蓝紫色调；拥挤程度和路线保留各自的语义色。 */
+  body { color: #293451; background: #eef0fc; }
+  #side, #gHead { background: #fbfcff; border-color: #dfe3f3; }
+  #side { min-height: 0; }
+  #side > :not(#list) { flex-shrink: 0; }
+  #side h1, #gHead, .card .nm { color: #354575; }
+  #side .sub, .card .ds { color: #687593; }
+  #drawerHandle {
+    width: 100%; box-sizing: border-box; font-family: inherit;
+    border: 0; border-bottom: 1px solid #dfe3f3;
+    background: #f0f1ff; color: #5365ad;
+  }
+  #drawerHandle .chev { color: #6572b6; }
+  #gallery { background: #eef0fc; }
+  #gHead b { color: #6e68ce; }
+  #gHead > span:first-child { flex-shrink: 0; }
+  .seg button, #galBtn, #gClose { border-color: #dce1f4; color: #5265aa; border-radius: 10px; }
+  .seg button.on, #galBtn, .card .num {
+    background: linear-gradient(110deg, #8a70e7, #536fed); color: #fff; border-color: #7778de;
+  }
+  #galBtn:hover { background: #666bd6; color: #fff; }
+  #galBtn, #gClose { min-height: 44px; }
+  .item:hover { background: #f0f1fc; }
+  .item.on { background: #e6e8fb; }
+  .card { border-color: #dfe3f3; border-radius: 14px; }
+  .card:hover { border-color: #9a99df; box-shadow: 0 6px 18px #646dcc18; }
+  .card .body { padding: 14px; }
+  #gGrid { overscroll-behavior: contain; }
+  /* 地图模式入口独立于景点抽屉，手机收起列表时也能切换。 */
+  #mapModes {
+    position: absolute; top: 12px; right: 12px; left: 58px;
+    z-index: 1001; max-width: 290px; margin-left: auto;
+    padding: 6px; border-radius: 12px; background: #fffffff2;
+    box-shadow: 0 3px 14px #34397524;
+  }
+  #mapModes button { min-height: 42px; }
+  #flowSources { display: none; }
+  button:focus-visible, .item:focus-visible, .card:focus-visible { outline: 2px solid #786ddb; outline-offset: 2px; }
+  @media (max-width: 640px) {
+    #mapModes { top: 8px; right: 8px; left: auto; max-width: none; padding: 3px; gap: 3px; border-radius: 9px; }
+    #mapModes button { flex: 0 0 auto; min-height: 32px; padding: 5px 7px; font-size: 11px; border-radius: 7px; }
+    #gHead .tip { display: none; }
+    /* 推演独立于图册抽屉，收起图册后仍能调整时段。 */
+    body > #flowCard {
+      order: 2; margin: 0; padding: 8px 12px;
+      max-height: 38%; overflow-y: auto; box-sizing: border-box;
+      border-radius: 12px 12px 0 0; font-size: 12px;
+    }
+    #side { order: 3; }
+    #flowRange { min-height: 24px; margin: 0; }
+    #flowNow { min-height: 28px; padding: 3px 10px; }
+    #flowSources { display: inline-block; border: 0; background: none; color: #65725f; font-size: 11px; padding: 3px 0; cursor: pointer; }
+    #flowCard:not(.show-sources) .fl-src { display: none; }
+    #flowCard .fl-src { color: #65725f; }
+    #flowBadge { max-width: calc(100% - 32px); box-sizing: border-box; }
+    #gHead { min-height: 48px; }
+    #side:not(.collapsed) { height: 50%; max-height: 60%; overflow-y: auto; }
+    #side:not(.collapsed) #list { flex: 0 0 auto; overflow: visible; }
+    #drawerHandle { position: sticky; top: 0; z-index: 2; }
+  }
+  #btnLocate {
+    position:absolute; right:16px; bottom:32px; z-index:900;
+    width:44px; height:44px; padding:0; display:grid; place-items:center;
+    border:1px solid #dfe3f3; border-radius:12px; background:#fff; color:#6861b8;
+    box-shadow:0 3px 14px #34397524; cursor:pointer;
+  }
+  #btnLocate:hover { background:#f1f0fb; }
+  #btnLocate.on { background:#6861b8; color:#fff; }
 </style>
 </head>
 <body>
 
-<div id="side">
-  <h1>灵山胜境 · 景区地图</h1>
+<div id="side" class="collapsed">
+  <!-- 底部抽屉的把手。窄屏才显示（CSS 里 display:none → 媒体查询里 flex），
+       宽屏时它整条不占位、这一行等于不存在。
+       初始 class="collapsed" 是需求选的「进页面就地图占满、列表收起来」；
+       宽屏下 .collapsed 没有任何 CSS 规则命中，所以这个初始值对桌面零影响。 -->
+  <!-- 文字与箭头是两个 span，别合并（理由见上面 .lbl / .chev 那条注释：
+       合并之后 rotate(180deg) 会把「展开」两个字一起转成倒的）。 -->
+  <button id="drawerHandle" type="button" aria-expanded="false" aria-controls="gallery"><span>🗺️</span><span>景点图册</span><span class="lbl"></span><span class="chev" aria-hidden="true">↑</span></button>
+
+  <h1>旗山万佛寺 · 景区地图</h1>
   <div class="sub">点击景点查看介绍</div>
 
-  <div class="seg">
-    <button id="btnGeo">真实地图</button>
-    <button id="btnGuide" class="on">景区导览图</button>
+  <!-- 路线提示条。数字人讲某条路线时才出现，说明左边那些序号是什么。
+       放在列表**上方**而不是地图上：它解释的正是紧挨着它的这个列表。
+       带一个「清除」：路线讲完游客接着随便问时，序号一直挂着反而像没清干净。 -->
+  <div id="routeBar">
+    <span>🧭</span>
+    <span id="routeBarText"></span>
+    <button id="routeBarClear">清除</button>
+  </div>
+
+  <!-- 承载压力推演 —— 第一份报告模块三「客流监测与热力图」的降级版。
+       原方案是「高斯过程/马尔可夫链合成客流 + 30 秒热力图 + 红黄绿三级预警」，
+       那需要真实客流数据源；本轮改成**一条游客自己能拨的时间轴**。
+
+       ⚠️ 三个诚实性要件一个都不能少（对外口径见 tools/_m2_tail.txt:34 那句
+          「『游客密度』这几个启发维度，我们一个数据源都没有……所以我们不做」，
+          以及 tools/_m345_tail.txt 预写的答辩话术「参数表写在页面上、游客看得见」）：
+          ① 地图上常驻角标写明「模拟推演 · 非真实客流」（#flowBadge）；
+          ② 读数一律叫「压力」，**绝不叫「实时人流」** —— 一旦叫了就是宣称有数据源；
+          ③ 参数表印在卡片上（.fl-src），游客看得见，答辩也拿得出来。
+       2026-09-28 之前只有斋堂/素食餐厅那两个时段（午斋 11:00—13:30、晚斋 17:00—19:30）
+       来自素材文档，其余 13 个景点全天钉在基线上；现在 15 个景点都有了时段曲线，但
+       **只有那两段和开放时间出自文档，其余（含基线 base）全是假设曲线**。被追问系数
+       来源时的口径只能是这句，别升级成「实测」。
+
+       窄屏时移到地图与图册入口之间，避免挤压景点列表。 -->
+  <div id="flowCard" class="hidden">
+    <div class="fl-head"><span>承载压力推演</span><span id="flowClock">12:00</span></div>
+    <!-- step 必须是 any。写 step="0.5" 的话浏览器会把 value **吸附**到最近的
+         半格上 —— 「现在」按钮传进去的 18:21 会被存成 18:30，卡片上显示的就是
+         一个假时刻（实测差 9 分钟，而且看不出是被四舍五入的）。 -->
+    <input id="flowRange" type="range" min="7" max="19" step="any" value="12"
+           aria-label="推演时段（7 点到 19 点）">
+    <div class="fl-row">
+      <span class="fl-leg"><i class="lv0"></i>舒适</span>
+      <span class="fl-leg"><i class="lv1"></i>较挤</span>
+      <span class="fl-leg"><i class="lv2"></i>拥挤</span>
+      <button id="flowNow" type="button">现在</button>
+    </div>
+    <div id="flowTip"></div>
+    <button id="flowSources" type="button" aria-expanded="false" aria-controls="flowSourceText">参数说明 ▾</button>
+    <!-- ⚠️ 这行是**答辩要拿的那张参数表**，也是全层唯一一处把「哪些数字有出处」讲清楚的地方。
+         2026-09-28 推演扩到 15 个景点后改成「只有斋堂两段出自文档，其余（含基线）是假设曲线」——
+         再写「基线为假设曲线」就等于暗示别的都是实测。两条硬字符串别删：
+         「以寺院现场公告为准」（素材文档要求）与「假设曲线」（check_scenic_alignment.py 断着）。 -->
+    <div id="flowSourceText" class="fl-src">参数：开放 07:00—19:00（以寺院现场公告为准）· 午斋 11:00—13:30 · 晚斋 17:00—19:30 出自文档 · 其余景点为假设曲线</div>
   </div>
 
   <div id="list"></div>
@@ -203,11 +545,28 @@
 </div>
 
 <div id="mapwrap">
+  <button id="btnLocate" type="button" title="定位到我的实际位置" aria-label="定位到我的实际位置" aria-pressed="false">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+      <circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/>
+      <path d="M12 1v5m0 12v5M1 12h5m12 0h5"/>
+    </svg>
+  </button>
+
   <div id="map"></div>
+  <div class="seg" id="mapModes" role="group" aria-label="地图类型">
+    <button id="btnGeo" class="on" aria-pressed="true">真实地图</button>
+    <button id="btnGuide" aria-pressed="false">景区导览图</button>
+
+  </div>
   <div id="banner">
     <span id="bannerText"></span>
     <button id="bannerBtn">切到导览图</button>
   </div>
+
+  <!-- 推演层的常驻角标。这是全局唯一一处「这是模拟数据」的常驻声明 ——
+       三条真实故障提示（#banner）会被 switchMode 清掉，角标不会被清，
+       所以把它砍短或去掉，等于把诚实性证据做没。 -->
+  <div id="flowBadge">模拟推演 · 非真实客流 · 参数取自寺院公开开放时间</div>
 
   <div id="gallery">
     <div id="gHead">
@@ -237,116 +596,340 @@ const CONFIG = {
   TK: ''
   /*__TIANDITU_TK_END__*/,
 
-  // 景区中心与缩放。MIN_ZOOM 是比赛合规用的：把最小缩放卡在园区尺度，
+  // 寺院中心与缩放。MIN_ZOOM 是比赛合规用的：把最小缩放卡在园区尺度，
   // 避免评委把地图缩到能看见省界/国界的层级（软件杯对地图有明确合规要求）
-  CENTER: [31.4294, 120.0980],
-  ZOOM: 16,
+  //
+  // CENTER 原取自**外部公开数据**（OpenStreetMap node 2756041477 / Mapcarta
+  // 「Qishan Wanfo Si」），2026-09-23 实地采景后改成**15 个景点坐标的均值**。
+  // 口径是「景区中心由景点坐标算出来，不依赖第三方」，所以下面这个值**跟着
+  // ATTRACTIONS 的 geo 走**：2026-09-24 geo 被重标过一遍（13/15 变了），
+  // 均值也从 [25.99313, 119.20893] 变成 [25.99339, 119.20876]，同步更新了。
+  // ⚠️ 以后改 geo 记得重算这一个数（差个几十米不影响使用，但注释里那句
+  //    「15 个坐标的均值」就不再成立）。算法：把 15 个 lat、15 个 lon 各取平均、
+  //    保留 5 位 —— 别手抄，用 tools/_shots/apply_calib_export.py 那类的脚本算。
+  //
+  // ZOOM 15 → 17：15 是「整个景区占地 1310 亩」的口径，视野宽约 1.2 公里；
+  // 但 15 个景点实测只分布在 550 × 420 米的范围内，zoom 15 时这一片只占屏幕
+  // 中间一小块（约 130 像素），图钉挤成一团看不出谁是谁。zoom 17 约 540 米一屏，
+  // 正好把全部景点铺开，且不触发 MIN_ZOOM 限制。
+  CENTER: [25.99339, 119.20876],
+  ZOOM: 17,
   MIN_ZOOM: 14,
   MAX_ZOOM: 18,
 
   // 导览图。GUIDE_SIZE 是图的像素尺寸 [宽, 高]，换图时必须同步改这里 ——
   // 改错了所有像素坐标会整体偏移，而且不会报任何错，只是图钉全错位。
-  // 现用图：正面朝北的手绘 citywalk 导览图（854×1510）。
-  GUIDE_SIZE: [854, 1510],
+  //
+  // 2026-09-23 已换成**本景区真实的《旗山万佛寺景区总导览图》**（实地拍摄），
+  // 尺寸 1279×1568 与文件一致。换图流程已走过一遍，留个记录：
+  //   ① 新图放进 assets/（本次是 assets/scenic_map.jpg，故 GUIDE_IMAGE、
+  //      app_sadtalker.py 的存在性自检、.gitignore 白名单三处都要跟着改扩展名）
+  //   ② 改这里的尺寸 ③ 用标定模式把 px 点上去 ④ mode 改回 'guide'
+  //      （就是下面 `let mode = 'guide';` 那一行 —— 这里刻意不写行号，
+  //        行号每次改注释都会漂）
+  GUIDE_SIZE: [1279, 1568],
 
-  // 问答联动：游客问到大佛就把地图定位过去。失败自动静默降级
+  // 问答联动：游客问到某个景点就把地图定位过去。失败自动静默降级
   LINK_TO_CHAT: true,
   CHAT_ELEM_ID: 'main-chatbot'
 };
 
 /* 景点表 —— 顺序即官方游览主轴，不是随便排的：
-   大照壁 → 五明桥 → 胜境门楼 → 洗心池 → 佛足坛 → 五智门 → 菩提大道 →
-   九龙灌浴 → 降魔浮雕 → 阿育王柱 → 天下第一掌 → 百子戏弥勒 → 祥符禅寺 →
-   灵山大佛，之后才是梵宫与坛城片区。左侧列表按这个顺序列，游客照着走就是一条完整动线。
+   山门 → 放生池·观音岛 → 天王殿 → 大雄宝殿 → 五观堂·万缘斋 →
+   石松古寺 → 入不二门牌坊。取自素材文档 4.2 的 ROUTE_001「佛教文化深度游」，
+   与 1.2 的黄金路线一致，左侧列表按这个顺序列就是一条完整动线；
+   其后是 2026-09-23 实地采景后新增的 8 个景点（罗汉园 → 素食餐厅）。
+ *
+ *   desc —— 图册卡片与地图弹窗里那行简介。**图册卡片是 3 行截断的**
+ *   （`.card .ds` 的 -webkit-line-clamp:3），所以按 40~50 字写：图册上看得全，
+ *   弹窗（250px 宽、不截断）里也读得完。更长的原文留给素材文档，别整段贴进来
+ *   —— 卡片上只会显示前三行，多出来的字**没有任何提示**就没了。
+ *
+ *   facts —— **数字人的知识行**（2026-09-27 加）。src/utils/scenic_facts.py 的「二、景点」
+ *   整节由本表**派生**（序号 + 名字 + facts），所以这里就是「数字人知道什么」的**唯一来源**
+ *   —— 往本表加一个景点，数字人自动就会讲它，不用再去改第二个地方。加它的起因：本表与
+ *   事实卡各自手写一份名单，漂移了，8 个景点数字人一个都答不对（见 tools/probe_spot_knowledge.py）。
+ *   与 desc 的分工：desc 给游客看、受 3 行截断约束；facts 讲给数字人听，可以更密。
+ *   两者都要过 check_scenic_alignment §13.2，其中**desc 里每个数字都必须在 facts 里出现**
+ *   —— 两个手写散文字段各写一个数（23 米 vs 30 米）时，图册和数字人当场对不上而没有东西会响。
+ *   结尾的句号要写进来（生成时是 `序号. 名字：facts`）。
+ *   不许出现半角引号与花括号：半角引号会截断 JS 字符串、整张地图白屏（这个看得见）；
+ *   **花括号是合法 JS、地图上完全看不出来**，却会让两个 Python 解析器静默丢掉整条。
+ *
+ *   ⚠️ 2026-09-27 这 8 条的 desc 是照素材文档新增的「补充内容（景点介绍）」写的，
+ *   其中素食餐厅那一条**没有**照抄文档。文档的标题是「素食餐厅（又称五观堂、
+ *   万佛素斋）」，正文讲的是寺院斋堂的「食存五观」传统 —— 但实地两处是**两根钉子**：
+ *   导览图上「五观堂」和「素食餐厅」各自有标注（素食餐厅还带餐盘图标），
+ *   照片也是两栋楼（五观堂是红墙挂「五觀堂」匾的仿古殿；素食餐厅是挂「萬佛素」
+ *   牌匾的现代楼，门口摆着斋食告示牌）。
+ *   2026-09-27 用户拍板：**两处算两个景点，28 元自助与罗汉素面等归素食餐厅**
+ *   （5 号只留斋堂职能与午斋/晚斋时刻）。因此别名表也**翻了面**：素斋/素面/自助餐 →
+ *   **素食餐厅**；五观堂/万缘斋/斋堂/用斋 → 五观堂·万缘斋（见 recommendation.py）。
+ *   ⚠️ 素材文档那三处仍把 28 元记在五观堂名下 —— 阶段二会一并改，**别只改一边**。
+ *   ⚠️ 上客堂 / 尊客堂 / 迎宾楼的 facts **一律不提住宿**（用户口径，与 scenic_facts.py
+ *   第五条禁令同进退）：文档写了僧寮客房、配套客房、可住几十到上百人，这里一个都不写。
  *
  *   geo  —— 真实经纬度 [纬度, 经度]，真实地图模式用
  *   px   —— 导览图上的像素坐标 [x, y]，y 从【图片顶部】往下量，导览图模式用
- *   img  —— 照片，相对 assets/ 的路径，如 'spots/lingshan_dafo.jpg'
+ *   img  —— 照片，相对 assets/ 的路径，如 'spots/dafo.jpg'
  *   三者都可以为 null：geo / px 在标定模式下点一下地图就记下来
  *
- *   ⚠️ 目前【只有「灵山大佛」的经纬度是查证过的】，其余全是 null，地图上不显示，
- *   左侧列表里标成「未标定」。这是故意的 —— 之前那版按方位估过 7 个坐标，
- *   后来核实发现「祥符禅寺在大佛北侧」这种明显错误，估的坐标会把图钉插到湖里去，
- *   宁可不显示。用标定模式点一遍，或者让我用天地图 POI 接口批量查（需要服务端 key）。
+ *   ⚠️ 万佛殿**已从本表删除**（2026-09-23）：实地采景既没拍到照片、也没测到坐标。
+ *   注意只删了这张表 —— src/utils/scenic_facts.py 事实卡里那一行**刻意保留**，
+ *   数字人仍答得出「万佛殿」的问题，只是地图上没有它、也不会自动配图。
+ *   连带同步过的地方：recommendation.ATTRACTION_KEYWORDS、
+ *   data_store._FEEDBACK_ATTRACTIONS，以及 ROUTE_001 / ROUTE_004 的站点（各少一站）。
  *
- *   ⚠️ 只有「祥符禅寺」没有照片（"灵山照片"里缺这一张），弹窗会走占位样式。
+ *   ⚠️ 格式红线：name / num / geo / px / img 必须写在**同一行**、字符串用**单引号**，
+ *   每条**三行**（主行 / desc / facts）。解析器是 src/utils/scenic_map_data.py 的
+ *   parse_attractions()（tools/check_scenic_alignment.py 另有一份**独立的**，那是刻意的：
+ *   裁判复用被测代码的解析器就查不出解析器的错）。都按这个形状读 —— 「双引号 + 每字段一行」
+ *   （「导出全部坐标」的默认输出格式）曾会让景点解析**静默**变空，表现只是
+ *   「照片放进去了但对话里不配图」。两个解析器现已改成两种格式都认，但源文件请保持
+ *   现在这个形状，便于人读和 diff。
+ *
+ *   ⚠️⚠️ facts 加进来之后，**两处枚举字段名的地方必须一起改**：本文件下面「导出全部坐标」
+ *   的那个白名单，和 tools/_shots/apply_calib_export.py 的重建逻辑。少改一处 =
+ *   「导一次坐标，15 条 facts 静默消失、所有断言照过」。check_scenic_alignment 有断言
+ *   盯着这两处与本节字段集合一致。
+ *
+ *   ⚠️ geo 现在是 2026-09-24 你在**真实地图模式**下逐个点出来的（标定模式里记的），
+ *   它**覆盖了** 2026-09-23 用手机指南针实测的那一版 —— 15 个里有 13 个变了，
+ *   只有罗汉园、尊客堂保持原读数。副作用是好的：指南针那版里有两对读数**完全相同**
+ *   （罗汉园≡天王殿、弘法楼≡五观堂，真实地图上两个图钉完全重叠、看起来像少了一个），
+ *   现在都分开了。
+ *   要退回指南针那版（git 里有），或者重新在图上点：见文件里 CALIB_ENABLED 那段。
+ *
+ *   ⚠️ px 也是 2026-09-24 你在**导览图模式**下逐个点出来的，15 组齐全。
+ *   更早那版是我按导览图上的文字标注目测预填的（误差几十像素、罗汉园还是 null），
+ *   已作废、不要拿它当参照。
+ *   导览图是手绘示意图、不按比例画，所以 px **无法**由 geo 换算 —— 只能人来点。
+ *
+ *   ⚠️ 这两列坐标现在是**锁死的**（CALIB_ENABLED = false，见文件下方那段注释）：
+ *   页面上不显示标定入口，而且 localStorage 里残留的标定结果一律不生效。
+ *   也就是说 —— **这个文件是坐标的唯一来源**。要改就得改这里，或者在控制台之外
+ *   把 CALIB_ENABLED 改回 true 再走一遍标定。
+ *
+ *   ⚠️ name 必须与 src/utils/recommendation.py 的 ATTRACTION_KEYWORDS **逐字相同**
+ *   （三处消费者：问答联动、scenic_spots 别名表、后台「景点偏好」维度），
+ *   且与 data_store._FEEDBACK_ATTRACTIONS 同序 —— check_scenic_alignment 逐字断言。
  */
 const ATTRACTIONS = [
-  { name: '大照壁', num: 1, geo: null, px: [330, 1215], img: 'spots/dazhaobi.jpg',
-    desc: '又称「华夏第一壁」，长约 40 米、最高 8 米，赵朴初题字。面太湖一侧题「湖光万顷净琉璃」，是进景区最先看到的景观' },
-  { name: '五明桥', num: 2, geo: null, px: null, img: 'spots/wuming_qiao.jpg',
-    desc: '横跨玉带河的五座汉白玉桥，仿天安门前金水桥形制，象征佛教「五明」之学：声明、因明、内明、医方明、工巧明' },
-  { name: '胜境门楼', num: 3, geo: null, px: null, img: 'spots/shengjing_menlou.jpg',
-    desc: '景区正门，五门六柱牌楼式建筑，匾额「灵山胜境」。穿过此门即正式入园' },
-  { name: '洗心池', num: 4, geo: null, px: null, img: 'spots/xixin_chi.jpg',
-    desc: '入门第一池，寓意洗去尘心杂念。与佛足坛相连，先「洗心」再「洗足」，由外而内进入礼佛心境' },
-  { name: '佛足坛', num: 5, geo: null, px: null, img: 'spots/fozu_tan.jpg',
-    desc: '供奉佛祖双足印，被尊为「两足尊」。相传玄奘西行时曾临摹足迹带回中国，见足如见佛' },
-  { name: '五智门', num: 6, geo: null, px: [312, 1022], img: 'spots/wuzhi_men.jpg',
-    desc: '五门石牌坊，门上刻有布施、持戒、忍辱等佛门修行要义，是通往菩提大道的门户' },
-  { name: '菩提大道', num: 7, geo: null, px: null, img: 'spots/puti_dadao.jpg',
-    desc: '景区中轴林荫道，两侧古树参天，直通九龙灌浴与大佛，是最主要的朝圣步道' },
-  { name: '九龙灌浴', num: 8, geo: null, px: [355, 740], img: 'spots/jiulong_guanyu.jpg',
-    desc: '大型动态音乐喷泉，再现佛陀诞生时九龙吐水沐浴的盛景，每日定时表演多场' },
-  { name: '降魔浮雕', num: 9, geo: null, px: null, img: 'spots/xiangmo_fudiao.jpg',
-    desc: '大型铜雕，讲述佛陀在菩提树下降伏心魔、终成正觉的故事。佛陀触地的手势称「降魔印」' },
-  { name: '阿育王柱', num: 10, geo: null, px: null, img: 'spots/ayuwang_zhu.jpg',
-    desc: '整根花岗岩雕凿而成，高 16.9 米、重约 200 吨。柱顶四狮面向四方，寓意佛法远播' },
-  { name: '天下第一掌', num: 11, geo: null, px: [352, 570], img: 'spots/tianxia_diyizhang.jpg',
-    desc: '按灵山大佛右手 1:1 复制的铜掌，位于佛手广场，游客多在此「摸掌」祈福' },
-  { name: '百子戏弥勒', num: 12, geo: null, px: null, img: 'spots/baizi_ximile.jpg',
-    desc: '百名童子环绕弥勒的铜雕，造型生动，取多子多福、皆大欢喜之意' },
-  { name: '祥符禅寺', num: 13, geo: null, px: [388, 425], img: null,
-    desc: '千年古刹，始建于唐，玄奘法师弟子窥基开山，宋真宗赐名「祥符禅寺」' },
-  { name: '灵山大佛', num: 14, geo: [31.43205, 120.09151], px: [388, 205], img: 'spots/lingshan_dafo.jpg',
-    desc: '88 米高青铜立佛，国内最高的释迦牟尼立像。登 33 级台阶可「抱佛脚」祈福' },
-  { name: '灵山梵宫', num: 15, geo: null, px: [700, 610], img: 'spots/lingshan_fangong.jpg',
-    desc: '被称为「佛教艺术的卢浮宫」，东阳木雕、敦煌壁画、琉璃《华藏世界》等艺术珍品汇集' },
-  { name: '梵宫广场', num: 16, geo: null, px: null, img: 'spots/fangong_guangchang.jpg',
-    desc: '梵宫前的开阔广场，是大型佛教音乐演出《吉祥颂》的入场区' },
-  { name: '珍宝馆', num: 17, geo: null, px: null, img: 'spots/zhenbao_guan.jpg',
-    desc: '展出国内近百位国家级工艺美术大师的佛教艺术精品' },
-  { name: '无尽意斋', num: 18, geo: null, px: null, img: 'spots/wujinyi_zhai.jpg',
-    desc: '景区内的素斋禅茶空间，供游客歇脚' },
-  { name: '香积厨', num: 19, geo: null, px: null, img: 'spots/xiangji_chu.jpg',
-    desc: '寺院斋堂，供应素斋。「香积」之名出自《维摩诘经》中的香积佛国' },
-  { name: '万佛殿', num: 20, geo: null, px: null, img: 'spots/wanfo_dian.jpg',
-    desc: '祥符禅寺内的殿堂，供奉万尊佛像' },
-  { name: '三圣殿', num: 21, geo: null, px: null, img: 'spots/sansheng_dian.jpg',
-    desc: '祥符禅寺内的殿堂，供礼佛诵经之用' },
-  { name: '八角井', num: 22, geo: null, px: null, img: 'spots/bajiao_jing.jpg',
-    desc: '景区保留的古井遗迹，八角石栏' },
-  { name: '六角井', num: 23, geo: null, px: null, img: 'spots/liujiao_jing.jpg',
-    desc: '景区保留的古井遗迹，六角石栏' },
-  { name: '佛教文化博览馆', num: 24, geo: null, px: null, img: 'spots/fojiao_bolan_guan.jpg',
-    desc: '系统展示佛教传播历程与佛教文化，帮助游客理解灵山的千年因缘' },
-  { name: '五印坛城', num: 25, geo: null, px: [645, 975], img: 'spots/wuyin_tancheng.jpg',
-    desc: '矗立于香水海中的藏式建筑，高 31.55 米共六层，展示藏传佛教文化，可转玛尼经筒、点酥油灯' },
-  { name: '转经廊', num: 26, geo: null, px: null, img: 'spots/zhuanjing_lang.jpg',
-    desc: '环绕五印坛城的转经道，廊内设转经筒，是藏传佛教的专用法器' },
-  { name: '曼飞龙塔', num: 27, geo: null, px: null, img: 'spots/manfeilong_ta.jpg',
-    desc: '南传佛教代表建筑，白色群塔由一主塔八小塔组成，与梵宫、五印坛城共同象征三大语系佛教在灵山汇聚' },
-  { name: '照心林', num: 28, geo: null, px: null, img: 'spots/zhaoxin_lin.jpg',
-    desc: '林间步道，竹木掩映，是景区里安静的散步去处' },
-  { name: '十方林', num: 29, geo: null, px: null, img: 'spots/shifang_lin.jpg',
-    desc: '景区内的林间区域，取佛教「十方」之意' },
-  { name: '灵山精舍', num: 30, geo: null, px: null, img: 'spots/lingshan_jingshe.jpg',
-    desc: '禅修主题住宿，可随早课体验寺院生活，供应素斋' }
+  { name: '山门', num: 1, geo: [25.99015, 119.20945], px: [599, 1249], img: 'spots/shanmen.jpg',
+    desc: '寺院入口，高 23 米、宽 60 米的仿宋山门，飞檐斗拱用宋代榫卯技法，不用一根铁钉',
+    facts: '高 23 米、宽 60 米，仿宋风格，飞檐斗拱用宋代榫卯技法，不用一根铁钉。' },
+  { name: '放生池·观音岛', num: 2, geo: [25.99134, 119.20945], px: [626, 1027], img: 'spots/fangshengchi_guanyindao.jpg',
+    desc: '寺前 60 亩放生池依山傍水，池中观音岛供观音菩萨，锦鲤成群，可喂鱼放生',
+    facts: '60 亩放生池依山傍水，池中观音岛供观音菩萨，锦鲤成群，可喂鱼放生。' },
+  { name: '天王殿', num: 3, geo: [25.99302, 119.20857], px: [596, 684], img: 'spots/tianwang_dian.jpg',
+    desc: '匾额为赵朴初先生题写；殿前红墙拱桥是经典拍照点；殿内供弥勒菩萨与四大天王',
+    facts: '匾额由赵朴初先生题写；殿前红墙拱桥是全寺最出片的拍照点；殿内供弥勒菩萨与四大天王。' },
+  { name: '大雄宝殿', num: 4, geo: [25.99438, 119.20792], px: [564, 369], img: 'spots/daxiong_baodian.jpg',
+    desc: '层高 30 米，正面 12 根青石龙柱雕「鲤跃龙门」，殿门为整块花梨木雕《清明上河图》重达千斤，殿内供七如来与万尊白瓷佛',
+    facts: '层高 30 米，正面 12 根青石龙柱雕「鲤跃龙门」；殿门是整块花梨木雕的《清明上河图》，重达千斤；殿内供「七如来」——毗婆尸佛、尸弃佛、毗舍浮佛、拘留孙佛、拘那含牟尼佛、迦叶佛、释迦牟尼佛，两侧佛龛供万尊白瓷佛。' },
+  { name: '五观堂·万缘斋', num: 5, geo: [25.99462, 119.20865], px: [726, 394], img: 'spots/wuguantang_wanyuanzhai.jpg',
+    desc: '寺院斋堂（又称万缘斋），名字取自「食存五观」，两层可同时供 750 人就餐，僧人日常在此用斋',
+    facts: '寺院斋堂，两层可同时供 750 人就餐，僧人日常在此用斋；名字取自「食存五观」，「万缘斋」取广结万缘之意。午斋 11:00—13:30、晚斋 17:00—19:30。' },
+  { name: '石松古寺', num: 6, geo: [25.99449, 119.20627], px: [281, 263], img: 'spots/shisong_gusi.jpg',
+    desc: '万佛寺前身，南宋天石和尚「破石植松」处，存《法真松碑》与宋代船形石槽、莲瓣式石盆、石构舍利塔',
+    facts: '本寺根脉。南宋天石和尚在此「破石植松」种下三棵龙爪松，后立《法真松碑》。碑上诗「偃盖覆岩石，岁寒傲霜雪。深根蟠茯苓，千古饱风月」，跋文「石上植松三本，一与寺门名实，二与山林标致，三与一切人作阴凉。勿剪勿伐，永荫此山」。植松不为私利而为给游人遮阴，是本寺最动人的精神内核。可在此体验求签。' },
+  { name: '入不二门牌坊', num: 7, geo: [25.99419, 119.2085], px: [656, 479], img: 'spots/rubuermen_paifang.jpg',
+    desc: '游览动线终点，「不二法门」出自《维摩诘所说经》，寓意放下分别心、回归本心，附近常有白鸽',
+    facts: '动线终点。「不二法门」出自《维摩诘所说经》，指超越相对与差别的绝对真理，寓意放下分别心、回归本心；牌坊附近常有白鸽。' },
+  { name: '罗汉园', num: 8, geo: [25.99278, 119.20889], px: [633, 821], img: 'spots/luohan_yuan.jpg',
+    desc: '五百尊青石罗汉沿长廊两侧排布，神态手印各不相同；廊上挂满红色祈福许愿牌，是入园热门打卡点',
+    facts: '进寺前段的观瞻祈福区，长廊两侧排布五百尊青石罗汉，神态手印各不相同；廊上挂满红色祈福许愿牌，是入园热门打卡点。' },
+  { name: '弘法楼', num: 9, geo: [25.99501, 119.20955], px: [882, 352], img: 'spots/hongfa_lou.jpg',
+    desc: '红墙玻璃窗的仿宋多层楼宇，寺院佛学教育与弘法综合大楼，设讲堂、阅览室、禅修室，仅在活动时开放',
+    facts: '寺院弘法综合楼，设讲堂、阅览室、禅修室，办僧众研习、居士佛学班、禅修班与抄经；平时不对外开放，仅办活动时可进。' },
+  { name: '上客堂', num: 10, geo: [25.99309, 119.20787], px: [442, 639], img: 'spots/shangke_tang.jpg',
+    desc: '汉传丛林建制，专门接待云游参学的出家僧人挂单；重檐歇山仿宋样式，门前两株大榕树，古朴庄重',
+    facts: '按丛林规矩专供云游参学的僧人来寺挂单暂住；重檐歇山仿宋样式，门前两株大榕树。只对出家师父开放，普通游客不能入内。' },
+  { name: '尊客堂', num: 11, geo: [25.99333, 119.20889], px: [722, 621], img: 'spots/zunke_tang.jpg',
+    desc: '寺院对外的会客中心，咨询、义工登记、法会报名都在此接洽；门前白色石拱桥是园里最出圈的机位',
+    facts: '寺院对外的会客中心，接待居士、信众与各界访客，咨询、义工登记、法会报名、拜访方丈都在此接洽，与上客堂职能严格分开。' },
+  { name: '迎宾楼', num: 12, geo: [25.99324, 119.20952], px: [766, 689], img: 'spots/yingbin_lou.jpg',
+    desc: '大型集体接待楼，依山逐级抬升、台阶宽阔，接待研学团与大型法会团队，门前大平台适合团体合影',
+    facts: '大型集体接待楼，依山逐级抬升、台阶宽阔；接待大型参访团、研学团队、团体禅修营与法会外地信众，门前大平台适合团体合影。' },
+  { name: '万福讲堂', num: 13, geo: [25.99389, 119.21077], px: [957, 651], img: 'spots/wanfu_jiangtang.jpg',
+    desc: '全寺规模最大的多功能讲堂，宽阔长台阶、可容数百人，是讲经法会与佛学论坛的主场地；没有法会时外观可拍照',
+    facts: '全寺规模最大的多功能讲堂，可容数百人，是大型讲经法会、佛学论坛、禅修开示的主场地；没有法会时外部可拍照，殿内不随意开放。' },
+  { name: '中医慈善堂', num: 14, geo: [25.99243, 119.20791], px: [449, 734], img: 'spots/zhongyi_cishan_tang.jpg',
+    desc: '依托福建省佛教慈善协会设立的公益中医门诊，持证中医师坐诊，对困难群众与老年信众义诊、减免药费',
+    facts: '依托福建省佛教慈善协会设立的公益中医门诊，持证中医师坐诊，可问诊、针灸、推拿；对困难群众与老年信众义诊并减免药费。' },
+  { name: '素食餐厅', num: 15, geo: [25.99489, 119.20912], px: [810, 335], img: 'spots/sushicanting.jpg',
+    desc: '面向游客的自助素斋，28 元/位，招牌罗汉素面、素烧鹅、芋泥；纯素不含肉蛋葱蒜，一般午间开放',
+    facts: '面向游客的自助素斋 28 元/位，二楼有点餐服务；招牌罗汉素面、素烧鹅、芋泥。食材全部纯素，无肉、蛋、葱蒜；一般只在午间开放，门口有素食伴手礼。' }
 ];
+
+/* ---------- 承载压力推演模型 ----------
+   ⚠️ 这个 const 有几条硬约束，改之前先读完：
+   ① **键必须 ⊆ 上面 15 个景点名**（逐字相同，含那个间隔号「·」）。
+      写错一个名字不会报错 —— pressureAt 找不到就恒返回基线，
+      表现是「那个景点永远不变色」，页面上一点提示都没有。
+      （曾经差点写成「斋堂」：那是**别名表**里的说法，景点实名是「五观堂·万缘斋」，
+       见 memory spot-desc-sources。）
+   ② **不含任何坐标字段**。坐标的唯一来源是 ATTRACTIONS，见 memory map-data-state
+      与上面那段「坐标已锁死」的注释。这里只放压力参数。
+   ③ 绝不并进 ATTRACTIONS —— 那个数组由 src/utils/scenic_map_data.py 导出、
+      由 applier 回写，多塞字段会被导出/回写链路当成景点属性处理。
+   ④ 位置：卡在 `];` 之后、路线注入标记之前。这两个位置都在
+      _ARRAY_RE 的非贪婪匹配之外，也在 sync_map_copies.py 的重写标记之外，
+      所以这份常量既不会被导出链路读到、也不会被同步脚本覆盖。
+      ⚠️ 这段注释里**不许写出那两个注入标记的字面量**。app_sadtalker.py:149 和
+         sync_map_copies.py:38 找注入口用的都是 partition()，取的是**第一处**
+         出现 —— 注释里写一次，注入口就被提前到这里，运行时注入会从这一行
+         开始覆盖，把整个 FLOW_MODEL 连同上面这段注释一起抹掉，
+         而且页面上只会表现成「推演层没了」，不报任何错。
+
+   参数出处（2026-09-28 覆盖 15 个景点之后，口径必须跟着改，别再照抄旧说法）：
+   - open/close、午斋 11:00—13:30、晚斋 17:00—19:30 —— **出自素材文档**（开放时间那一行
+     本来就要求界面上带一句「以寺院现场公告为准」，见 src/utils/recommendation.py 的先例）。
+   - 其余 13 个景点的时段 —— **假设曲线**。按各景点自己的功能性质按时序推的：主轴各殿随
+     参观流、讲堂按讲经与法会、客堂与迎宾楼按午后入住、山门按入园与离园。没有任何一份
+     客流数据源支撑这些东西。
+   - base（基线 0.42）—— 也是**假设**值，是参数里唯一连间接出处都没有的一条。
+   答辩口径只能是「只有斋堂两个时段和开放时间出自文档，其余全是假设曲线」，别含混成「实测」。
+   2026-09-28 之前刻意只推了斋堂那两处（tools/_webrun_specs.txt:252 记着「放生池因文档里
+   无时段事实被排除」），本次是**有意推翻**那个决定：13 个景点全天钉在基线上、连读数都不挂，
+   看着像坏了。 */
+const FLOW_MODEL = {
+  open: 7, close: 19,
+  base: 0.42,
+  /* 峰值表。peak 是窗口**中心**的压力值；窗口内 w=1，两侧各 ramp 小时线性衰减到 base。
+     多段取**最大**（pressureAt 里 `if (v > p) p = v`），所以重叠窗口不会叠加。
+     为什么晚斋只有五观堂没有素食餐厅：素食餐厅自己的介绍里写着「一般只在午间开放」。
+     ⚠️ 两处硬要求：① 每个景点至少要有一段窗口（15 个景点全覆盖 —— 少写一个，那个景点
+        全天恒等于基线、环不变色、列表不挂读数，页面上一点提示都没有；
+        tools/check_scenic_alignment.py §13.4 把这条钉成了不变量）。
+     ② 最早的一段不要早于 09:00：ramp 是 1.5 小时，窗口从 09:00 起才意味着 07:30 之前
+        全场都在基线上——「全场等值」那个时段是 #flowTip 短路分支唯一的现场，
+        探针 probe_flow.py 就在那里测它。往早处挪会把它挤没。 */
+  peaks: [
+    /* 主轴：入园先挤山门与牌坊，然后顺着山门 → 天王殿 → 大雄宝殿走 */
+    { name: '山门',         from: 9,    to: 11,   peak: 0.95 },  // 入园高峰
+    { name: '山门',         from: 13.5, to: 15.5, peak: 0.7  },  // 午后第二波
+    { name: '山门',         from: 16.5, to: 18,   peak: 0.55 },  // 离园
+    { name: '入不二门牌坊', from: 9,    to: 10.5, peak: 0.6  },  // 同上园的相
+    { name: '放生池·观音岛', from: 9.5, to: 12,   peak: 0.6  },
+    { name: '放生池·观音岛', from: 14,  to: 15.5, peak: 0.55 },
+    { name: '天王殿',       from: 9,    to: 11.5, peak: 0.8  },
+    { name: '天王殿',       from: 13.5, to: 15.5, peak: 0.6  },
+    { name: '大雄宝殿',     from: 9,    to: 11,   peak: 0.9  },  // 早课、上香
+    { name: '大雄宝殿',     from: 13.5, to: 15.5, peak: 0.7  },
+    /* 有固定活动的几处：讲经、法会、义诊 —— 峰值跟着活动时段走 */
+    { name: '弘法楼',       from: 9.5,  to: 11,   peak: 0.7  },  // 讲经
+    { name: '万福讲堂',     from: 9,    to: 11,   peak: 0.75 },  // 法会
+    { name: '万福讲堂',     from: 14,   to: 16,   peak: 0.7  },
+    { name: '中医慈善堂',   from: 9.5,  to: 11.5, peak: 0.65 },  // 义诊
+    /* 园内偏静的几处：起峰晚、峰值低 */
+    { name: '罗汉园',       from: 10.5, to: 13.5, peak: 0.6  },
+    { name: '石松古寺',     from: 10.5, to: 12.5, peak: 0.55 },  // 路远，整体偏低
+    /* 接待与住宿：上午办理、午后入住 */
+    { name: '尊客堂',       from: 10.5, to: 15.5, peak: 0.55 },
+    { name: '迎宾楼',       from: 10.5, to: 16,   peak: 0.55 },
+    { name: '上客堂',       from: 9.5,  to: 10.5, peak: 0.5  },
+    { name: '上客堂',       from: 14,   to: 16.5, peak: 0.6  },  // 入住
+    /* 斋堂两处 —— 只有这两段的钟点是**出自文档**的 */
+    { name: '五观堂·万缘斋', from: 11,  to: 13.5, peak: 0.9  },  // 午斋
+    { name: '五观堂·万缘斋', from: 17,  to: 19.5, peak: 0.6  },  // 晚斋
+    { name: '素食餐厅',     from: 11,  to: 13.5, peak: 1.0  }   // 午斋
+  ],
+  ramp: 1.5,
+  /* 分档。与 CSS 里 .fl-leg i.lv0/1/2 和 .item .fl 三档一一对应，改一边要连另一边。 */
+  lv1: 0.6, lv2: 0.8,
+  /* 列表行**只在 ≥ 这条线时**才出一行读数。15 行全挂个「42%」等于没信息。 */
+  show: 0.45
+};
+
+// 小时 → "HH:MM"。只是个排版用的格式化器，不属于推演逻辑。
+const fmtH = h => {
+  const H = Math.floor(h), M = Math.round((h - H) * 60);
+  return (H < 10 ? '0' : '') + H + ':' + (M < 10 ? '0' : '') + M;
+};
+
+/* 路线表 —— 由 app_sadtalker.py 在嵌入时用 src/utils/recommendation.py 的
+   routes_for_map() 整段替换掉，和上面的 ATTRACTION_KEYWORDS 同一套做法，
+   理由也一样：全项目只能有一份路线数据，抄成两份迟早对不上。
+   下面这份副本【只在单独双击本文件调试时】生效。
+
+   ⚠️ 副本要与 recommendation.ROUTES 保持一致。对不上的表现是「数字人嘴里
+   在讲路线、左边列表一个序号都不亮」—— 页面上没有任何报错，日志里也没有。
+   **别手工抄**：改完 recommendation.py 跑
+       D:\kissdoll\Anaconda3\envs\sadtalker\python.exe tools/sync_map_copies.py
+   它按权威源重新生成这一整段（含下面那段 ATTRACTION_KEYWORDS，两处同一脚本）。
+   手工抄一次就会错一次，那是这套副本唯一真正的风险。
+
+   字段：
+     routes[].name  路线正名（不带时长）
+     routes[].label 显示名，形如「佛教文化深度游（约 3 小时）」，只用于提示条
+     routes[].alias 简称/别称，matchRoute 用它做具名匹配
+     routes[].stops **真实景点名**，必须与 ATTRACTIONS[].name 逐字相同 ——
+                    高亮就是拿它去对 data-name 的，对不上就静默不亮。
+                    （注意与推荐气泡里的说法可能不同：那里用的是「天王殿红墙」
+                    这类景观视图名，这里必须是景点名。）
+     intent     泛意图词：只说了「怎么逛」没点名哪条路线时，给主路线
+     transport  交通词：命中就**否决**。问「公交路线怎么走」问的是怎么到寺里，
+                不是进去之后怎么走，不否决就会把整条路线的站点全点亮 */
+/* ⚠️ 键名一律写成带双引号的 JSON 形式（和上面的 ATTRACTION_KEYWORDS 一样）。
+   这不只是风格问题：tools/check_scenic_alignment.py 会 json.loads 这段，
+   直接和 routes_for_map() 逐字节比对，无引号的键会让它解析失败、比对静默跳过。 */
+/*__ROUTES_START__*/
+const ROUTE_DATA = {
+  "intent": ["路线", "动线", "一日游", "游览顺序", "顺序", "怎么逛", "先看什么", "半天游", "游览建议",
+             "亲子", "带孩子", "怎么安排"],
+  "transport": ["怎么去", "交通", "公交", "地铁", "开车", "停车", "自驾", "打车", "导航"],
+  "routes": [
+    { "id": "ROUTE_001", "name": "佛教文化深度游",
+      "label": "佛教文化深度游（约 3 小时）",
+      "alias": ["深度游", "佛教文化游", "文化深度游", "黄金路线"],
+      "stops": ["山门", "放生池·观音岛", "天王殿", "大雄宝殿", "五观堂·万缘斋", "石松古寺", "入不二门牌坊"] },
+    { "id": "ROUTE_002", "name": "亲子休闲游",
+      "label": "亲子休闲游（约 2 小时）",
+      "alias": ["亲子游", "亲子路线", "亲子", "带孩子"],
+      "stops": ["放生池·观音岛", "天王殿", "大雄宝殿", "五观堂·万缘斋"] },
+    { "id": "ROUTE_003", "name": "摄影打卡路线",
+      "label": "摄影打卡路线（约 2.5 小时）",
+      "alias": ["摄影路线", "摄影打卡", "拍照路线", "打卡路线"],
+      "stops": ["山门", "天王殿", "大雄宝殿", "放生池·观音岛", "入不二门牌坊"] },
+    { "id": "ROUTE_004", "name": "闽台文化寻根路线",
+      "label": "闽台文化寻根路线（约 2 小时）",
+      "alias": ["闽台文化", "闽台路线", "寻根路线", "文化寻根"],
+      "stops": ["大雄宝殿", "石松古寺", "入不二门牌坊"] }
+  ]
+};
+/*__ROUTES_END__*/
 
 /* 景点关键词表 —— 由 app_sadtalker.py 在嵌入时用 src/utils/recommendation.py
    的 ATTRACTION_KEYWORDS 整段替换掉，保证全项目只有一份词表，不会走样。
-   下面这份副本【只在单独双击本文件调试时】生效。 */
+   下面这份副本【只在单独双击本文件调试时】生效。
+
+   ⚠️ 副本要与 recommendation.py 保持逐字一致。上一次换景区之前它就已经
+   stale 了（键名还写着「佛手广场」，而权威源早已改名「天下第一掌」），后果是
+   单独调试时 ATTRACTION_KEYWORDS[a.name] 取到 undefined，问答联动静默失效。
+   **别手工抄**：改完 recommendation.py 跑 tools/sync_map_copies.py，它会把这一段
+   和上面的 ROUTE_DATA 一起按权威源重新生成。
+
+   ⚠️ 「万佛」「万佛寺」「佛寺」「佛」「寺」绝不能进这张表：寺名本身含「万佛」，
+   而下面的联动是裸的 text.includes(kw)、不受 MIN_KEYWORD_LEN 保护，放进来
+   任何一句带寺名的话都会被判成在问万佛殿。 */
 /*__AKW_START__*/
 const ATTRACTION_KEYWORDS = {
-  "灵山大佛": ["灵山大佛", "大佛", "佛像", "青铜佛", "抱佛脚"],
-  "灵山梵宫": ["梵宫", "卢浮宫", "佛教艺术", "吉祥颂", "琉璃", "木雕", "敦煌壁画"],
-  "九龙灌浴": ["九龙灌浴", "灌浴", "太子像", "佛陀诞生", "喷泉"],
-  "五印坛城": ["五印坛城", "坛城", "藏传", "转经", "曼茶罗", "经筒"],
-  "祥符禅寺": ["祥符禅寺", "禅寺", "古刹", "玄奘", "古井", "银杏", "撞钟"],
-  "佛手广场": ["佛手", "天下第一掌", "摸掌", "百子戏弥勒", "弥勒"],
-  "曼飞龙塔": ["曼飞龙塔", "傣族", "飞龙塔"],
-  "灵山精舍": ["精舍", "禅意", "素斋", "早课"]
+  "山门": ["山门", "入口"],
+  "放生池·观音岛": ["放生池", "观音岛", "锦鲤", "喂鱼", "喂锦鲤", "放生"],
+  "天王殿": ["天王殿", "弥勒", "四大天王", "拱桥", "赵朴初"],
+  "大雄宝殿": ["大雄宝殿", "大雄", "七如来", "如来", "龙柱", "青石龙柱", "鲤跃龙门", "清明上河图", "榫卯", "大殿"],
+  "五观堂·万缘斋": ["五观堂", "万缘斋", "斋堂", "用斋"],
+  "石松古寺": ["石松古寺", "石松寺", "石松", "法真松碑", "天石和尚", "龙爪松", "植松", "求签"],
+  "入不二门牌坊": ["入不二门牌坊", "入不二门", "不二门", "不二法门", "维摩诘"],
+  "罗汉园": ["罗汉园"],
+  "弘法楼": ["弘法楼"],
+  "上客堂": ["上客堂"],
+  "尊客堂": ["尊客堂"],
+  "迎宾楼": ["迎宾楼"],
+  "万福讲堂": ["万福讲堂"],
+  "中医慈善堂": ["中医慈善堂", "慈善堂", "中医"],
+  "素食餐厅": ["素食餐厅", "素食", "素餐厅", "素斋", "素面", "自助餐", "罗汉素面", "斋饭", "斋菜", "吃斋", "吃素", "素菜", "素饭", "吃饭"]
 };
 /*__AKW_END__*/
 
@@ -355,33 +938,63 @@ const ATTRACTION_KEYWORDS = {
    =========================================================================== */
 
 const TDT_SUBDOMAINS = ['0', '1', '2', '3', '4', '5', '6', '7'];
-const CALIB_KEY = 'lsmap_calib_v1';
+// 标定结果的 localStorage 键。换景区时**必须换这个键名**，不只是为了去掉
+// 'ls'(=Lingshan) 前缀：applyCalib() 是按**景点名**合并的，而旧景区和新景区
+// 都有一个叫「万佛殿」的景点 —— 任何在本机标定过旧景区的浏览器，都会把旧的
+// px/geo 直接套到新的万佛殿上，**不报错、不提示**，图钉静默落在旧手绘图的
+// 像素位置上。换键名能一次性作废全部历史标定，这是唯一零风险的改法
+// （「清空标定」按钮只能靠人记得点）。
+const CALIB_KEY = 'qswfs_map_calib_v1';
+
+// ⚠️ 坐标锁。标定模式是**出图和维护用的工具**，不是给游客玩的功能。
+// CALIB_ENABLED = false 之后：
+//   1. 左下角那个按钮直接不显示 —— 游客点不到「标定中」，也就改不了图钉；
+//   2. **loadCalib() 一律返回空** —— 这一条比藏按钮重要得多：applyCalib() 会在
+//      页面加载时用 localStorage 里的标定结果覆盖 ATTRACTIONS，只藏按钮的话，
+//      本机以前标过（或游客瞎点过）的浏览器照样会把图钉挪到文件里没写的
+//      位置上，而且不报错。堵在 loadCalib 这一个口子上，坐标才真正只有
+//      ATTRACTIONS 一个来源。
+// 后果要说清楚：锁上之后，**任何浏览器里残留的标定结果都作废**，图上显示的就是
+// 本文件 ATTRACTIONS 里那 15 组 px。所以锁之前必须先把值贴回文件 ——
+// 2026-09-24 已经这么做了：15 组 geo + 15 组 px 都写进上面的 ATTRACTIONS 了
+// （来源是「导出全部坐标」的输出，经 tools/_shots/apply_calib_export.py 校验后写入）。
+// 什么时候改回 true：重新采景/换景区要重标坐标时。那时**同时换 CALIB_KEY**
+// （理由见上一段注释），否则新景区会吃到旧景区的标定值。
+const CALIB_ENABLED = false;
 
 // srcdoc 里的文档以父页面 URL 作 base，所以根相对路径能解析到
 // http://127.0.0.1:7861/file=...；单独用 file:// 打开时则要相对本文件。
 // 靠这个开关同时兼容两种跑法，不用改代码。
 const IN_SRCDOC = window.location.href === 'about:srcdoc';
 const ASSET_BASE = IN_SRCDOC ? '/file=assets/' : './';
-const GUIDE_IMAGE = ASSET_BASE + 'scenic_map.png';
+const GUIDE_IMAGE = ASSET_BASE + 'scenic_map.jpg';
 
 let map = null;
 let layerGroup = null;
 let markers = [];
-// 默认开导览图而不是真实地图：导览图现在有 8 个景点坐标、真实地图只有 1 个
-// （其余经纬度还没标），而且导览图是本机提供的、断网也能显示，第一印象更稳。
-// 想改回真实地图：这里改成 'geo'，再把上面 btnGeo 的 class 加上 on、btnGuide 去掉。
-let mode = 'guide';
+// 默认导览图。2026-09-23 实地采景后拿到了本景区的手绘总导览图
+// （assets/scenic_map.jpg）和 15 个景点的经纬度，两种模式都有图钉可显示，
+// 于是按上面那段注释说的，把默认模式从 'geo' 改回 'guide'。
+// 2026-09-24 标定完成：15 组 px 和 15 组 geo 都已写进 ATTRACTIONS，且已锁
+// （CALIB_ENABLED = false），两种模式都直接有图钉可看。两个按钮都留着。
+let mode = 'geo';
+let guideViewPending = false;
 let calibrating = false;
 let calTarget = null;        // 标定模式下当前瞄准的景点名
 let lastFocus = '';          // 已定位过的景点，避免重复触发
+let routeHighlight = null;   // 当前高亮的路线 id（null = 没有）。renderList 靠它重建序号
+let lastRoute = '';          // 已高亮过的路线 id，避免同一条反复触发
 
 const $ = id => document.getElementById(id);
 
 /* ---------- 标定结果持久化 ---------- */
-/* iframe 一刷新状态就没了，而用户要连着标 8 个景点。所以存 localStorage。
+/* iframe 一刷新状态就没了，而用户要连着标 15 个景点。所以存 localStorage。
    srcdoc 继承父页面 origin，所以能正常存取；单独 file:// 打开时 origin 是
    opaque，localStorage 会抛异常 —— 全部包在 try/catch 里。 */
 function loadCalib() {
+  // 坐标锁的唯一闸门，见 CALIB_ENABLED 那段注释：锁上之后 localStorage 里的
+  // 标定结果一律不认，ATTRACTIONS 里的值就是唯一来源。
+  if (!CALIB_ENABLED) return {};
   try { return JSON.parse(localStorage.getItem(CALIB_KEY) || '{}') || {}; }
   catch (e) { return {}; }
 }
@@ -447,16 +1060,28 @@ function buildBaseLayer() {
   // attribution 照《地图管理条例》的署名要求挂上去。图本身就是手绘导览图，
   // 属于第十五条第二款豁免审图的「景区图」，但来源该写还得写。
   const overlay = L.imageOverlay(GUIDE_IMAGE, [[0, 0], [h, w]],
-                                 { attribution: '导览图 © 无锡·灵山胜境' });
+                                 { attribution: '导览图 © 福州·旗山万佛寺' });
   layerGroup = L.layerGroup([overlay]).addTo(map);
 
   let imgFailed = false;
   overlay.on('error', () => {
     if (imgFailed) return;
     imgFailed = true;
-    showBanner('找不到导览图 assets/scenic_map.png —— 拿到图后放进 assets/ 目录即可', false);
+    showBanner('找不到导览图 assets/scenic_map.jpg —— 拿到图后放进 assets/ 目录即可', false);
   });
-  map.fitBounds([[0, 0], [h, w]]);
+  guideViewPending = true;
+  setInitialGuideView();
+}
+
+function setInitialGuideView() {
+  if (!guideViewPending || mode !== 'guide' || !map) return;
+  const el = $('map');
+  if (!el.clientWidth || !el.clientHeight) return;
+  const bounds = L.latLngBounds([[0, 0], [CONFIG.GUIDE_SIZE[1], CONFIG.GUIDE_SIZE[0]]]);
+  // 比整图适配放大半级（约 1.4 倍）；只在切入导览图时应用，不覆盖手动缩放。
+  const zoom = Math.min(map.getMaxZoom(), Math.max(map.getMinZoom(), map.getBoundsZoom(bounds) + 0.5));
+  map.setView(bounds.getCenter(), zoom, {animate: false});
+  guideViewPending = false;
 }
 
 /* ---------- 标记 ---------- */
@@ -503,6 +1128,217 @@ function renderMarkers() {
     m.on('click', () => highlight(a.name));
     markers.push(m);
   });
+
+  // 推演层挂在这里 —— 这是本设计最关键的一个决定，别挪。
+  // 切模式（switchMode 里那句 renderMarkers()）和开局（启动链里那句）两条
+  // 重建链**唯一收敛**在 renderMarkers 的尾部，所以挂这里两条都覆盖到。
+  // ⚠️ 挪进 switchMode 会「看起来也能用」：切一下模式层就出来了。但开局那一程
+  //    根本没有层，而且这个坏法不会让任何断言变红 —— 只有 probe 的开局断言守得住。
+  // onMapClick 里还有一处 renderMarkers() 调用，但它在 CALIB_ENABLED = false
+  // 下不可达（标定模式进不去），不作为落点。
+  renderFlowLayer();
+}
+
+/* ---------- 承载压力推演层 ----------
+   挂载点见上面 renderMarkers 尾部。图层的 z 序：环落在 overlay pane（z 400），
+   图钉在 marker pane（z 600）—— 环永远在图钉下面，不会盖住编号。
+   不新增 pane、不改任何 z-index、不画 polyline、不做坐标距离运算。 */
+
+let flowLayer = null;   // L.layerGroup。onMapClick/开关模式下会跟着地图实例重建
+let flowRings = [];     // 与 ATTRACTIONS 同序：[{ name, halo, core }]。paint 靠它定位，
+                        // 不用 layer 上的自定义属性 —— 那玩意在 Leaflet 内部遍历里不可见
+let flowMap = null;     // flowLayer 是挂在**哪个**地图实例上的。切模式会整个重建地图
+let flowTick = 0;       // 30 秒走钟的 interval id。非 0 = 已经起过了（见 renderFlowLayer）
+let flowManual = false; // 游客自己拨过滑块 = true，此后时钟不再自动接管
+
+// 名字 → 稳定散列。同名每次刷新都得到同样的值，环不会「每次打开换一种节奏」。
+function flowHash(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
+// 呼吸相位 0~3：15 个环错开，不然 30 条 path 同频闪，看着像整块画布在抖。
+function flowPhase(name) { return flowHash(name) % 4; }
+
+// 某个景点在 h 点的压力值。h 先夹进开放窗口。
+// ⚠️ clamp 不是给滑块用的（滑块的 min/max 已经是 7~19），是给 flowNow() 用的 ——
+//    它会把**本机时钟**喂进来，凌晨三点打开页面时不能算出个负值。
+function pressureAt(h, name) {
+  const M = FLOW_MODEL;
+  h = Math.min(M.close, Math.max(M.open, h));
+  let p = M.base;
+  M.peaks.forEach(pk => {
+    if (pk.name !== name) return;
+    let w;
+    if (h >= pk.from && h <= pk.to) w = 1;          // 窗口内
+    else {
+      const d = h < pk.from ? pk.from - h : h - pk.to;
+      w = Math.max(0, 1 - d / M.ramp);              // 两侧线性衰减
+    }
+    const v = M.base + (pk.peak - M.base) * w;
+    if (v > p) p = v;
+  });
+  return p;
+}
+
+// 15 个景点各两个圆：外圈光晕（大而淡，带呼吸）+ 内圈实心（小而实）。
+// 叠出来的观感是「一团热」，比单个圆更像热力。
+// interactive:false —— 环绝不能吃掉鼠标事件，否则它盖住的图钉点不开气泡。
+function buildFlowLayer() {
+  const g = L.layerGroup();
+  const rings = [];
+  ATTRACTIONS.forEach(a => {
+    const ll = latLngOf(a);
+    if (!ll) return;
+    const ph = ' fl-ph' + flowPhase(a.name);
+    const halo = L.circleMarker(ll, {
+      radius: 8, interactive: false, className: 'fl-ring fl-halo' + ph,
+      fillColor: '#2f7d4f', fillOpacity: .44, stroke: false
+    });
+    const core = L.circleMarker(ll, {
+      radius: 3, interactive: false, className: 'fl-ring fl-core' + ph,
+      fillColor: '#2f7d4f', fillOpacity: .72, stroke: false
+    });
+    g.addLayer(halo);
+    g.addLayer(core);
+    rings.push({ name: a.name, halo: halo, core: core });
+  });
+  flowRings = rings;
+  return g;
+}
+
+// 按当前时刻重画 30 个圆。半径和颜色都跟着压力走。
+function paintFlowLayer(h) {
+  flowRings.forEach(r => {
+    const p = pressureAt(h, r.name);
+    const c = p >= FLOW_MODEL.lv2 ? '#c0392b'
+            : (p >= FLOW_MODEL.lv1 ? '#d98b2b' : '#2f7d4f');
+    // CircleMarker 重载了 setStyle：它会把 options.radius 转交给 setRadius，
+    // 所以半径和颜色能一次改完（普通 Path 的 setStyle 不改半径）。
+    r.halo.setStyle({ radius: 8 + 12 * p, fillColor: c });
+    r.core.setStyle({ radius: 3 + 5 * p, fillColor: c });
+  });
+}
+
+// 把压力读数挂到左侧列表行上。**只挂到显示线以上的那些行** ——
+// 15 行全挂个「42%」等于没信息，还把本来就挤的列表再挤一遍。
+function syncFlowDom(h) {
+  const list = $('list');
+  if (!list) return;
+  list.querySelectorAll('.item').forEach(el => {
+    const a = ATTRACTIONS.find(x => x.name === el.dataset.name);
+    const p = a ? pressureAt(h, a.name) : 0;
+    let fl = el.querySelector('.fl');
+    if (p < FLOW_MODEL.show) { if (fl) fl.remove(); return; }
+    if (!fl) {
+      fl = document.createElement('span');
+      el.appendChild(fl);
+    }
+    fl.className = 'fl' + (p >= FLOW_MODEL.lv2 ? ' lv2'
+                         : (p >= FLOW_MODEL.lv1 ? ' lv1' : ' lv0'));
+    fl.textContent = Math.round(p * 100) + '%';
+  });
+}
+
+// 卡片上那行读数。
+function updateFlowReadout(h) {
+  const tip = $('flowTip');
+  if (!tip) return;
+  let top = null, low = null;
+  ATTRACTIONS.forEach(a => {
+    const p = pressureAt(h, a.name);
+    // 严格大于 / 小于：全等值时 top 与 low 都停在**同一个**景点上，
+    // 下面那句短路就是靠这个成立的。
+    if (!top || p > top.p) top = { n: a.name, p: p };
+    if (!low || p < low.p) low = { n: a.name, p: p };
+  });
+  // ⚠️ top ≈ low 时必须短路。2026-09-28 推演扩到 15 个景点后，全场都在基线上的时段
+  //    只剩约 07:00–07:30（最早的窗口从 09:00 起，ramp 1.5 小时）—— 以前是
+  //    07:00–10:15 和 14:15–16:50 两段。不短路就会念出「07:00 最挤 山门 42%，
+  //    最空 山门 42%」——
+  //    同一处既最挤又最空，游客一眼就看出这数不可信，反而把整层做假了。
+  if (!top || top.p - low.p < 0.005) {
+    tip.textContent = fmtH(h) + ' 全场压力 ' + Math.round((top ? top.p : 0) * 100)
+                    + '%（假设曲线）';
+    return;
+  }
+  tip.textContent = fmtH(h) + ' 最挤 ' + top.n + ' ' + Math.round(top.p * 100)
+                  + '%，最空 ' + low.n + ' ' + Math.round(low.p * 100) + '%';
+}
+
+// 唯一的一个「应用」入口：读滑块当前值 → 画环 → 刷列表 → 刷读数 → 刷时钟。
+// 换地图实例（切模式）之后 path 全是新的，也必须走这里重画一次。
+function renderFlowLayer() {
+  const card = $('flowCard'), badge = $('flowBadge'), list = $('list');
+
+  // 移动同一张卡片，保留滑块值和事件；旋转屏幕后恢复桌面侧栏布局。
+  const mobile = window.matchMedia('(max-width: 640px)').matches;
+  const parent = mobile ? document.body : $('side');
+  if (card && card.parentElement !== parent) {
+    parent.insertBefore(card, mobile ? $('side') : list);
+  }
+
+  if (card) card.classList.remove('hidden');
+  if (badge) badge.classList.add('show');
+
+  // 切模式会 map.remove() 再 createMap()，旧 layerGroup 跟着旧地图一起没了，
+  // 必须按新实例重建 —— 只 addTo 是不行的，子图层的内部状态还指着旧地图。
+  if (!flowLayer || flowMap !== map) {
+    flowLayer = buildFlowLayer().addTo(map);
+    flowMap = map;
+  }
+
+  const h = +$('flowRange').value;
+  paintFlowLayer(h);
+  syncFlowDom(h);
+  updateFlowReadout(h);
+  $('flowClock').textContent = fmtH(h);
+
+  // 30 秒走一次钟。⚠️ 必须自己兜住重入：本函数挂在 renderMarkers 尾部，
+  //    每切一次模式就会被调一次；不判 flowTick 就每切一次叠一个 interval，
+  //    表现是「越切越卡」而页面上没有任何报错、日志里也没有。
+  if (!flowTick) {
+    flowTick = setInterval(flowAuto, 30000);
+    // 开局立刻跟一次本机时钟。滑块在 HTML 里预置的 12:00 只是个占位 ——
+    // 真按它开局的话，30 秒后 flowAuto 会把滑块**无声地**拽到当下，
+    // 游客只会看到读数和环自己跳了一下，不知为什么。
+    // 这一次 flowNow() 进来时 flowTick 已经是真值，不会递归回来。
+    flowNow();
+  }
+}
+
+// 时钟每 30 秒问一次「要不要跟到本机时钟」。游客自己拨过（flowManual）就不再接管 ——
+// 演示时刚拨到一个想讲的时段、两秒后被时钟拽回去，最劝退。
+function flowAuto() { if (flowManual) return; flowNow(); }
+
+// 「现在」按钮：把滑块挪到本机时钟，并交还自动模式。
+function flowNow() {
+  const d = new Date();
+  const h = d.getHours() + d.getMinutes() / 60;
+  // 夹到开放窗口：闭馆时段本就谈不上承载压力，滑到边界上照实显示 19:00。
+  // ⚠️ 探针那条「点现在 ≈ 本机时钟」的断言必须在 07:00–19:00 之间跑，
+  //    越界时这条 clamp 会让它必然对不上，那是断言的问题不是代码的问题。
+  flowManual = false;
+  $('flowRange').value = String(Math.min(FLOW_MODEL.close, Math.max(FLOW_MODEL.open, h)));
+  renderFlowLayer();
+}
+
+/* ---------- 底部抽屉（窄屏） ----------
+   宽屏下这三个函数是**空操作**：`.collapsed` 只在 @media (max-width:640px) 里
+   有规则，宽屏时加不加这个 class 都不影响任何样式。所以不需要在这里判宽度 ——
+   判了反而多一处「探针以为走了抽屉、实际没走」的疑点。
+
+   高度变化后地图不需要手动 invalidateSize：startSizeWatchdog（ResizeObserver +
+   500ms 轮询）会跟上。探针里有一条断言专门守这件事（展开后地图必须变矮）。 */
+function expandDrawer() { const s = $('side'); if (s) s.classList.remove('collapsed'); }
+function collapseDrawer() { const s = $('side'); if (s) s.classList.add('collapsed'); }
+function toggleDrawer() {
+  if (window.matchMedia('(max-width:640px)').matches) {
+    openGallery();
+  } else {
+    const s = $('side'); if (s) s.classList.toggle('collapsed');
+  }
 }
 
 function renderList() {
@@ -513,7 +1349,8 @@ function renderList() {
       ? '<img class="thumb" src="' + src + '" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">'
       : '<div class="thumb"></div>';
     return '<div class="item' + (has ? '' : ' pending') + (calTarget === a.name ? ' on' : '') +
-             '" data-name="' + a.name + '">' +
+             '" data-name="' + a.name + '" tabindex="0" role="button"' +
+             ' aria-label="在地图上定位「' + a.name + '」">' +
              thumb +
              '<div><div>' + a.name + '</div>' +
              (has ? '' : '<div class="meta">未标定</div>') + '</div>' +
@@ -526,7 +1363,18 @@ function renderList() {
       if (calibrating) setCalTarget(el.dataset.name);
       else focusOn(el.dataset.name);
     };
+    // 键盘等价物：Tab 到这一项后回车/空格 = 鼠标点一下。onclick 里那两条分支
+    // （calibrating / focusOn）只写一份，键盘这条路直接复用，免得两边走岔。
+    // preventDefault 必须有 —— 空格不拦会滚页面，一按就滚走、焦点也丢了。
+    el.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.onclick(); }
+    };
   });
+
+  // 序号徽标不在这里拼字符串，统一交给 applyRouteHighlight —— 上面的 innerHTML 每次
+  // 重建、而高亮是独立状态（切模式会重跑 renderList），两边各写一份迟早不一致。
+  // 它是幂等的，重跑只是把已有的徽标文字改一下。
+  applyRouteHighlight();
 }
 
 function highlight(name) {
@@ -571,10 +1419,115 @@ function focusOn(name, silent) {
     });
     if (m) m.openPopup();
   }
+
+  // 抽屉跟着 silent 走（宽屏下是空操作，见 expandDrawer 上面那段）：
+  //   silent=true  —— 来自问答联动 / 讲路线，游客的注意力在**列表**上
+  //                   （列表项高亮、序号徽标都在里面），所以展开；
+  //   silent=false —— 游客自己点了图钉**或点了列表项**，注意力在**地图**上
+  //                   （上面刚 openPopup），所以收起，把地图让出来。
+  // ⚠️ renderList 里列表项的 onclick 走的就是 focusOn(name) 不带 silent，
+  //    所以「点列表 → 抽屉收起 → 看地图气泡」是**期望行为**，不是 bug。
+  if (silent) expandDrawer(); else collapseDrawer();
+}
+
+/* ---------- 路线联动 ----------
+   数字人讲某条路线时（见 recommendation.detect_routes），把那条路线上的景点
+   在左侧列表里按站序标出来。链路是单向的：聊天 → 地图，地图不反向影响聊天。
+
+   为什么不做「点序号跳到下一站」：路线上的站要能定位，得先有坐标。2026-09-23
+   起 15 个景点的 geo/px 都填上了，技术上已经做得到；没做只是因为需求里明说
+   只做「讲路线 + 列表高亮」（见 memory route-feature-scope）。 */
+
+function findRoute(id) {
+  return (ROUTE_DATA.routes || []).find(r => r.id === id) || null;
+}
+
+// 当前高亮路线的「景点名 → 第几站」。没有高亮时返回空对象。
+function routeOrderMap() {
+  const r = routeHighlight ? findRoute(routeHighlight) : null;
+  if (!r) return {};
+  const m = {};
+  (r.stops || []).forEach((name, i) => {
+    // 只记第一次出现的站序。推荐气泡那边一条路线里同一个景点可以出两次（不同景观
+    // 视图，如「天王殿」与「天王殿红墙」），而列表里只有一行，序号得取靠前那个。
+    if (!(name in m)) m[name] = i + 1;
+  });
+  return m;
+}
+
+function applyRouteHighlight() {
+  const orders = routeOrderMap();
+  $('list').querySelectorAll('.item').forEach(el => {
+    const ord = orders[el.dataset.name];
+    el.classList.toggle('route', !!ord);
+    const old = el.querySelector('.order');
+    if (!ord) { if (old) old.remove(); return; }
+    if (old) { old.textContent = ord; return; }
+    const b = document.createElement('div');
+    b.className = 'order';
+    b.textContent = ord;
+    // 插到行首（缩略图之前）。innerHTML 里标签之间没有空白，firstChild 就是缩略图。
+    el.insertBefore(b, el.firstChild);
+  });
+  syncRouteBar();
+}
+
+function syncRouteBar() {
+  const r = routeHighlight ? findRoute(routeHighlight) : null;
+  const bar = $('routeBar');
+  if (!r) { bar.classList.remove('show'); return; }
+  $('routeBarText').textContent = r.label + ' · ' + (r.stops || []).length + ' 站';
+  bar.classList.add('show');
+}
+
+function highlightRoute(id) {
+  // 认不出的 id 一律当**清除**处理，而不是把 routeHighlight 置成那个值。
+  // 这条不是防错，是防一个具体的坑：父窗口那条 1 秒轮询把「游览偏好」的信号
+  // 原样喂进来，信号里除了四条路线的 id，还会出现空串（浮层「暂时跳过」）和
+  // 哨兵（标签页「清空选择」，来自 recommendation.NO_ROUTE）—— 后两者都表示
+  // 「现在不该有高亮」。老写法把哨兵直接赋给 routeHighlight，高亮是灭了，
+  // 但 **lastRoute 还留着旧 id**，而地图「游客那句话讲哪条路线」的去重正是按
+  // lastRoute 比的（见下面 chat 那条），于是清空之后再问同一条路线不会重新点亮，
+  // 表现是「按钮点了没反应」。走 clearRouteHighlight() 就顺带把它清零了。
+  // 判据用 findRoute（地图是「哪些 id 算路线」的权威，父窗口不该再抄一份名单）。
+  if (!findRoute(id)) { clearRouteHighlight(); return; }
+  routeHighlight = id;
+  applyRouteHighlight();
+  // 序号徽标（applyRouteHighlight 画的 .order）全在**列表**里，
+  // 窄屏下抽屉不收起来等于没高亮 —— 游客看不到任何反馈。
+  expandDrawer();
+}
+
+function clearRouteHighlight() {
+  routeHighlight = null;
+  // lastRoute 一并清掉：不清的话清空之后游客再问同一条路线不会重新高亮
+  // （去重是按 id 比的），表现为「按钮点了没反应」。
+  lastRoute = '';
+  applyRouteHighlight();
+}
+
+/* 从游客那句话里判断在讲哪条路线。返回路线 id，没命中返回 ''。
+   三段顺序与 recommendation.detect_routes **必须一致**，它才是权威：
+     1. 具名/别名命中 → 强命中
+     2. 交通词 → 直接否决
+     3. 泛意图词 → 主路线（ROUTES[0]）
+   ⚠️ 这里是裸的 text.includes，不受 MIN_KEYWORD_LEN 保护（同 ATTRACTION_KEYWORDS
+   的告警）。现有词都够长，但**别再往 intent/alias 里加单字词**：「寺」「佛」这类
+   一旦进来，任何一句带寺名的话都会被判成在讲路线。 */
+function matchRoute(text) {
+  const routes = ROUTE_DATA.routes || [];
+  for (const r of routes) {
+    const keys = [r.name].concat(r.alias || []);
+    if (keys.some(k => k && text.includes(k))) return r.id;
+  }
+  if ((ROUTE_DATA.transport || []).some(k => k && text.includes(k))) return '';
+  if ((ROUTE_DATA.intent || []).some(k => k && text.includes(k)))
+    return routes.length ? routes[0].id : '';
+  return '';
 }
 
 /* ---------- 景点图册 ----------
-   30 个景点一屏铺开，比在 268px 的侧栏里挤缩略图好用得多。图册是覆盖在
+   15 个景点一屏铺开，比在 268px 的侧栏里挤缩略图好用得多。图册是覆盖在
    地图上的一层，不是第三种 mode —— mode 只管底图坐标系，图册跟坐标系无关，
    混进去会让 switchMode 里那套「重建地图」的逻辑变得没必要的复杂。 */
 function renderGallery() {
@@ -587,7 +1540,8 @@ function renderGallery() {
       ? '<img src="' + src + '" alt="' + a.name + '" loading="lazy" onerror="this.style.display=\'none\'">'
       : '<div class="nopic">暂无照片</div>';
     const placed = !!latLngOf(a);
-    return '<div class="card" data-name="' + a.name + '">' + pic +
+    return '<div class="card" data-name="' + a.name + '" tabindex="0" role="button"' +
+             ' aria-label="查看「' + a.name + '」的照片和介绍">' + pic +
              '<div class="body">' +
                '<div class="nm"><span class="num' + (placed ? '' : ' pending') + '">' +
                  a.num + '</span>' + a.name + '</div>' +
@@ -597,11 +1551,29 @@ function renderGallery() {
 
   $('gGrid').querySelectorAll('.card').forEach(el => {
     el.onclick = () => { closeGallery(); focusOn(el.dataset.name); };
+    el.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.onclick(); }
+    };
   });
 }
 
-function openGallery() { renderGallery(); $('gallery').classList.add('show'); }
-function closeGallery() { $('gallery').classList.remove('show'); }
+let galleryReturnFocus = null;
+function openGallery() {
+  galleryReturnFocus = document.activeElement;
+  renderGallery();
+  $('gallery').classList.add('show');
+  $('drawerHandle').setAttribute('aria-expanded', 'true');
+  $('gGrid').scrollTop = 0;
+  $('gClose').focus({preventScroll: true});
+}
+function closeGallery() {
+  $('gallery').classList.remove('show');
+  $('drawerHandle').setAttribute('aria-expanded', 'false');
+  if (galleryReturnFocus) galleryReturnFocus.focus({preventScroll: true});
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('gallery').classList.contains('show')) closeGallery();
+});
 
 /* ---------- 提示条 ---------- */
 
@@ -613,29 +1585,71 @@ function showBanner(text, offerGuide) {
 
 /* ---------- 模式切换 ---------- */
 
+let visitorPosition = null;
+let visitorLayer = null;
+/* 右下角定位按钮在真实地图显示用户位置时高亮。 */
+function paintLocateButton() {
+  const b = $('btnLocate'); if (!b) return;
+  const on = !!(visitorPosition && mode === 'geo');
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', String(on));
+}
+function clearUserLocation() {
+  if (visitorLayer && map) map.removeLayer(visitorLayer);
+  visitorLayer = null;
+  visitorPosition = null;
+  paintLocateButton();
+}
+function paintUserLocation(center) {
+  // 先刷按钮、再决定要不要画蓝点：切到导览图时蓝点不再绘制，按钮也该跟着灭。
+  paintLocateButton();
+  if (!map || mode !== 'geo' || !visitorPosition) return;
+  if (visitorLayer) map.removeLayer(visitorLayer);
+  const p = visitorPosition;
+  const ll = [p.latitude, p.longitude];
+  visitorLayer = L.layerGroup([
+    L.circle(ll, {radius:p.accuracy, color:'#5077ed', weight:1, fillOpacity:0.10, interactive:false}),
+    L.circleMarker(ll, {radius:8, color:'#fff', weight:3, fillColor:'#4277ef', fillOpacity:1})
+      .bindTooltip('我的实际位置（精度约 ' + Math.round(p.accuracy) + ' 米）')
+  ]).addTo(map);
+  if (center) map.setView(ll, 17);
+}
+function setUserLocation(position, center) {
+  if (!position || !Number.isFinite(position.latitude) || !Number.isFinite(position.longitude)
+      || !Number.isFinite(position.accuracy) || Math.abs(position.latitude)>90
+      || Math.abs(position.longitude)>180 || position.accuracy<0) return;
+  visitorPosition = position;
+  if (center && mode !== 'geo') switchMode('geo');
+  paintUserLocation(center);
+  return !!map;
+}
 function switchMode(next) {
   if (next === mode) return;
   mode = next;
 
   $('btnGeo').classList.toggle('on', mode === 'geo');
   $('btnGuide').classList.toggle('on', mode === 'guide');
+  $('btnGeo').setAttribute('aria-pressed', String(mode === 'geo'));
+  $('btnGuide').setAttribute('aria-pressed', String(mode === 'guide'));
   $('banner').classList.remove('show');
 
   // CRS 是建图时定的（真实地图 EPSG:3857，导览图 Simple），中途换不了，
   // 只能把地图实例重建 —— Leaflet 不支持运行时改 CRS
   map.remove();
+  visitorLayer = null;
   map = createMap();
   buildBaseLayer();
   renderMarkers();
   renderList();
+  paintUserLocation(false);
 }
 
 function createMap() {
   const opts = mode === 'geo'
     ? { center: CONFIG.CENTER, zoom: CONFIG.ZOOM,
         minZoom: CONFIG.MIN_ZOOM, maxZoom: CONFIG.MAX_ZOOM }
-    // 导览图只有 854px 宽，放太大就是把像素拉糊。maxZoom 1 已经是原始尺寸的 2 倍，
-    // 再往上没有任何细节可看，只会让游客以为图没加载清楚。
+    // 导览图是 1279×1568 的手绘扫描件，放太大就是把像素拉糊。maxZoom 1 已经是
+    // 原始尺寸的 2 倍，再往上没有任何细节可看，只会让游客以为图没加载清楚。
     : { crs: L.CRS.Simple, minZoom: -2, maxZoom: 1, zoomSnap: 0.25 };
 
   const m = L.map('map', opts);
@@ -652,7 +1666,10 @@ function startSizeWatchdog() {
   const fix = () => {
     if (!map) return;
     const el = $('map');
-    if (el && el.offsetWidth > 0 && el.offsetHeight > 0) map.invalidateSize({ animate: false });
+    if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+      map.invalidateSize({ animate: false });
+      setInitialGuideView();
+    }
   };
 
   try {
@@ -697,8 +1714,8 @@ function onMapClick(e) {
   const a = ATTRACTIONS.find(x => x.name === calTarget);
   if (a) { if (mode === 'geo') a.geo = c[calTarget].geo; else a.px = c[calTarget].px; }
 
-  // 自动跳到下一个还没标的景点。30 个景点手工标一遍，如果不自动跳，
-  // 每标一个都要回左边列表里找下一个，标到第十个就会放弃。
+  // 自动跳到下一个还没标的景点。手工标一遍很枯燥，如果不自动跳，
+  // 每标一个都要回左边列表里找下一个，标到第五个就会放弃。
   const next = ATTRACTIONS.find(x => !latLngOf(x));
   calTarget = next ? next.name : null;
 
@@ -747,15 +1764,20 @@ function bindExport() {
   };
   if (exp) exp.onclick = () => {
     const c = loadCalib();
-    // num 和 img 必须一起带上：这段是要整体贴回文件覆盖 ATTRACTIONS 的，
-    // 漏了 img 就会把 30 张照片的引用全删掉，而且不会有任何报错
-    const out = ATTRACTIONS.map(a => ({
-      name: a.name,
-      num: a.num,
+    // ⚠️ 这里**故意不逐个列字段**，而是把整条对象展开、只覆盖 geo / px。
+    //
+    // 2026-09-27 改的，起因是一个真实的坑：原来这里是白名单（name/num/geo/px/img/desc），
+    // 而这段输出的用途就是「整体贴回覆盖 ATTRACTIONS」—— 于是往表里加任何新字段
+    // （当时要加的是 facts，数字人的知识行），导一次坐标再贴回就会**静默删掉**：
+    // 页面一切正常、断言全过、没有任何报错。img 早先也踩过同一个坑（所以下面那句
+    // 「num 和 img 必须一起带上」才写在这儿）。展开写法让字段集合自动跟着源表走，
+    // 以后再加字段不用回来改这里，也不可能漏。
+    // ⚠️ 对应地，tools/_shots/apply_calib_export.py 也必须按「保留旧条目原有字段」来重建，
+    // 而不是自己列一份 —— 那两处是仅有的会重写这个数组的地方，check_scenic_alignment 盯着。
+    const out = ATTRACTIONS.map(a => Object.assign({}, a, {
       geo: (c[a.name] && c[a.name].geo) || a.geo,
       px: (c[a.name] && c[a.name].px) || a.px,
-      img: a.img || null,
-      desc: a.desc
+      img: a.img || null
     }));
     $('calOut').innerHTML =
       '<div class="hint">把下面这段整体替换掉 <code>scenic_map.html</code> 里的 ' +
@@ -780,7 +1802,12 @@ function copy(text, btn) {
   } catch (e) { btn.textContent = '请手动选中复制'; }
 }
 
+// 锁上时按钮已经 display:none 了，这个 return 是第二道闸：万一有人从控制台
+// 把按钮 display 改回来点一下，也不该能进标定。
+if (!CALIB_ENABLED) $('calBtn').style.display = 'none';
+
 $('calBtn').onclick = () => {
+  if (!CALIB_ENABLED) return;
   calibrating = !calibrating;
   $('calBtn').classList.toggle('on', calibrating);
   $('calBtn').textContent = calibrating ? '标定中 —— 直接点地图' : '坐标标定模式';
@@ -845,11 +1872,27 @@ function checkLastUserMessage() {
     if (!nodes.length) return;
 
     const text = nodes[nodes.length - 1].textContent || '';
-    if (!text || text === lastFocus) return;
+    if (!text) return;
 
-    // 先按景点名本身匹配，再退回关键词表。名字匹配是「整串包含」，不是分词，
-    // 所以「灵山精舍」不会因为句子里有「灵山」而误命中 —— 关键词表只覆盖了
-    // 8 个主要景点，靠名字这条路，另外 22 个（阿育王柱、转经廊…）也才联动得起来。
+    // 路线联动。**必须放在下面 `text === lastFocus` 那个提前返回之前**：
+    // lastFocus 记的是「最近定位过的景点」，而两者是彼此独立的联动 ——
+    // 游客完全可能问一句既含景点名、又该由路线来回答的话，让景点那条先返回
+    // 就等于路线永远不亮。两条共用同一句话，互不干扰。
+    // 去重按路线 id 而不是整句话：讲完路线游客接着追问细节时，不该把序号重置。
+    const rid = matchRoute(text);
+    if (rid && rid !== lastRoute) {
+      lastRoute = rid;
+      highlightRoute(rid);
+      console.log('[地图] 路线联动:', rid);
+    }
+
+    if (text === lastFocus) return;
+
+    // 先按景点名本身匹配，再退回关键词表。名字匹配是「整串包含」，不是分词。
+    // 15 个景点在关键词表里都有条目，两条路覆盖同一集合；名字那条更精确，
+    // 关键词那条负责简称（游客说「放生池」而不是「放生池·观音岛」）。
+    // ⚠️ 反过来也正是「万佛」不能进关键词表的原因 —— 这里不看关键词长度，
+    // 单字词、寺名子串都会被 text.includes 命中。
     const hit = ATTRACTIONS.find(a => {
       if (text.includes(a.name)) return true;
       const kws = ATTRACTION_KEYWORDS[a.name] || [];
@@ -919,11 +1962,60 @@ async function loadLeaflet() {
 
 /* ---------- 启动 ---------- */
 
-$('btnGeo').onclick = () => switchMode('geo');
-$('btnGuide').onclick = () => switchMode('guide');
+let locationViewRequest = 0;
+function cancelLocationView() {
+  locationViewRequest++;
+  try { if (window.parent.guideLocation) window.parent.guideLocation.cancelCenter(); } catch (_) {}
+}
+$('btnGeo').onclick = () => {
+  cancelLocationView();
+  switchMode('geo');
+  map.setView(CONFIG.CENTER, CONFIG.ZOOM);
+};
+$('btnLocate').onclick = () => {
+  const request = ++locationViewRequest;
+  try {
+    if (window.parent !== window && window.parent.guideLocation) {
+      window.parent.guideLocation.request(true, true);
+      return;
+    }
+  } catch (_) {}
+  if (!window.isSecureContext || !navigator.geolocation) {
+    showBanner('定位需要 HTTPS 或 localhost 安全连接，并允许浏览器使用位置。', false);
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(p => {
+    if (request !== locationViewRequest) return;
+    setUserLocation({latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy},true);
+  }, () => showBanner('未能取得位置，请检查定位权限和手机定位服务后重试。',false),
+  {enableHighAccuracy:true,timeout:12000,maximumAge:30000});
+};
+$('btnGuide').onclick = () => { cancelLocationView(); switchMode('guide'); };
+$('flowSources').onclick = () => {
+  const open = $('flowCard').classList.toggle('show-sources');
+  $('flowSources').setAttribute('aria-expanded', String(open));
+  $('flowSources').textContent = open ? '收起说明 ▴' : '参数说明 ▾';
+};
 $('bannerBtn').onclick = () => switchMode('guide');
 $('galBtn').onclick = openGallery;
 $('gClose').onclick = closeGallery;
+$('routeBarClear').onclick = clearRouteHighlight;
+// 把手开合。宽屏下这整条是 display:none，点不到，也不会误触。
+$('drawerHandle').onclick = toggleDrawer;
+
+// 推演层的两个交互。**只在这里接一次**，不要放进 renderFlowLayer ——
+// 那个函数挂在 renderMarkers 尾部、切一次模式跑一次，onclick 赋值虽然幂等，
+// 但 input 事件要是写成 addEventListener 就会越切越叠。
+$('flowRange').oninput = () => { flowManual = true; renderFlowLayer(); };
+$('flowNow').onclick = flowNow;
+// 跨过 640px 阈值时调整控件位置，保留推演层与所选时间。用 matchMedia：
+// 判的是 iframe 自己的宽度，resize 事件在父页面里，这边收不到。
+try {
+  const mq = window.matchMedia('(max-width: 640px)');
+  const onMq = () => { try { renderFlowLayer(); } catch (e) {} };
+  if (mq.addEventListener) mq.addEventListener('change', onMq);
+  else if (mq.addListener) mq.addListener(onMq);   // 老 Safari
+} catch (e) { /* 没有 matchMedia 就不切 —— 开局按当前宽度挂一次也够用 */ }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeGallery(); });
 
 loadLeaflet().then(() => {
@@ -934,8 +2026,12 @@ loadLeaflet().then(() => {
   startSizeWatchdog();
   startChatLink();
 
-  // 默认定位到大佛，让地图一打开就有焦点
-  setTimeout(() => focusOn('灵山大佛', true), 350);
+  // 开局不定位。原来这里有一句 focusOn('景点名', true) 让地图一打开就有焦点，
+  // 换景区时删掉过（当时 8 个景点的 geo 全是 null，focusOn 只会走进「还没有
+  // 坐标」那支空转）。2026-09-23 坐标补齐后这个理由不成立了，但仍不打算加回来：
+  // 15 个图钉本来就一屏铺满（导览图 fitBounds、真实地图 ZOOM 17），
+  // 开局强推一个「首选景点」反而把整幅图挪出视野。
+
 }).catch(err => {
   document.getElementById('map').innerHTML =
     '<div style="padding:32px;color:#b71c1c;font-size:14px;line-height:1.8">' +
