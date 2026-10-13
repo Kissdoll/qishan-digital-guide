@@ -66,11 +66,17 @@ def read_content():
 
 
 def require_admin(user):
-    from src.utils.user_auth import list_users
+    """景点资料的写入口卫。能进「后台管理」的角色都放行。
+
+    ⚠️ 判据是 user_auth.ROLES 那张表，这里**不写死 'admin'** ——
+       2026-10-13 起「产品开发人员」也能看到后台管理，写死 'admin' 会让他
+       点得进板块、却一保存就报权限错误，页面上还看不出是权限配置的问题。
+    """
+    from src.utils.user_auth import list_users, can_open
     name = (user or {}).get('username')
-    if not name or not any(u['username'] == name and u['role'] == 'admin'
+    if not name or not any(u['username'] == name and can_open(u.get('role'), 'console')
                            and u.get('status', 'active') == 'active' for u in list_users()):
-        raise PermissionError('需要管理员登录后才能操作景点资料。')
+        raise PermissionError('需要具备后台管理权限的账号登录后才能操作景点资料。')
 
 
 def save_spot(user, name, description, image_path=None):

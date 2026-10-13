@@ -11,6 +11,7 @@ import os
 import json
 import time
 import uuid
+import re
 from datetime import datetime, date, timedelta
 from threading import RLock
 
@@ -65,7 +66,7 @@ def log_chat(user_message: str, assistant_reply: str,
              model: str = '', voice: str = '',
              status: str = 'ok', error: str = '',
              llm_ms: int = 0, tts_ms: int = 0, username: str = '',
-             images=None, spot: str = '') -> str:
+             images=None, spot: str = '', *, user_id: str = '', scenic_name: str = '') -> str:
     """记录一次对话，返回 log_id。
 
     username 为空串表示无法归属（未登录，或服务端被绕过调用）。
@@ -101,6 +102,9 @@ def log_chat(user_message: str, assistant_reply: str,
     就被调用点**写死成 False**，后台「知识库命中」那一列因此恒显 0 却照常渲染 ——
     是一个「指标在、数据假」的样板。没有检索就没有命中判定，这个字段不该存在。
     """
+    # 纯「你好」不进入对话记录及分析；带有实际问题或图片的消息仍正常记录。
+    if is_greeting_only(user_message) and not images:
+        return ''
     log_id = uuid.uuid4().hex[:12]
     imgs = [p for p in (images or []) if isinstance(p, str)]
     record = {
@@ -108,6 +112,8 @@ def log_chat(user_message: str, assistant_reply: str,
         'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'date': str(date.today()),
         'username': username or '',
+        'user_id': user_id,
+        'scenic_name': scenic_name,
         # Frontend history needs the complete conversation; UI summaries truncate separately.
         'user_message': user_message,
         'assistant_reply': assistant_reply,
@@ -125,6 +131,10 @@ def log_chat(user_message: str, assistant_reply: str,
     }
     _append_json('chat_logs.json', record)
     return log_id
+
+
+def is_greeting_only(text):
+    return re.sub(r'[\s，。！？,.!?~～]+', '', str(text or '')) == '你好'
 
 
 def update_chat_log(log_id: str, **fields) -> bool:
@@ -247,7 +257,7 @@ def get_chat_stats():
 # ------------------------------------------------------------------
 
 def save_feedback(chat_log_id: str, rating: int, comment: str = '',
-                  username: str = '', public: bool = False, *, spot: str = ''):
+                  username: str = '', public: bool = False, *, spot: str = '', user_id: str = '', scenic_name: str = ''):
     """保存一条反馈。spot 是这条评论针对的景点名，空串表示全站。
 
     设成 keyword-only（那个 *）是为了不动现有三个调用点的位置参数：
@@ -265,46 +275,37 @@ def save_feedback(chat_log_id: str, rating: int, comment: str = '',
         'rating': rating,
         'comment': comment[:500],
         'username': username,
+        'user_id': user_id,
+        'scenic_name': scenic_name,
         'public': public,
         'spot': (spot or '').strip(),
     }
-    _append_json('feedback.json', record)
+    if public:
+        record.update(source='visitor_comment_area', kind='spot' if record['spot'] else 'scenic')
+    else:
+        record.update(source='guide_usage_suggestion', public=False)
+    _append_json('visitor_reviews.json' if public else 'feedback.json', record)
     return record['id']
 
 
 def get_public_feedback(spot: str = ''):
-    """仅公开游客主动发布的评论；旧版使用反馈继续留在管理后台。
+    """独立评论库：空 spot 只返回景区评价，非空只返回该景点的评论。
 
-    spot 为空 = 全站总流，**包含**各景点评论；传景点名 = 只返回该景点的评论。
-    2026-10-08 之前的记录根本没有 'spot' 键，.get('spot') 拿到 None，
-    所以它们只会进全站那条，不会被任何景点误收。
+    产品使用建议保存在 feedback.json，永不通过这里公开。
     """
-    items = [item for item in _load_json('feedback.json') if item.get('public')]
-    if spot:
-        items = [item for item in items if item.get('spot') == spot]
-    return list(reversed(items))
+    items = [item for item in _load_json('visitor_reviews.json')
+             if item.get('public') and item.get('source') == 'visitor_comment_area'
+             and (item.get('spot') or '') == (spot or '')]
+    return sorted(items, key=lambda row: (row.get('timestamp', ''), row.get('id', '')), reverse=True)
 
 
 def get_feedback_detail(feedback_id):
-    return next((f for f in _load_json('feedback.json') if f['id'] == feedback_id and f.get('public')), None)
+    return next((f for f in _load_json('visitor_reviews.json') if f['id'] == feedback_id
+                 and f.get('public') and f.get('source') == 'visitor_comment_area'), None)
 
 
 def get_spot_feedback_summary(spot):
-    """某个景点的评价汇总 = 公开评论 + 游客在聊天里打的星（两路合并）。
-
-    spot 为空 → None（「全站评价」那块不显示汇总）。没有数据时返回全 0，不抛。
-
-    ⚠️ 聊天评分那一路**必须**用 `not f.get('public')` 判，不能写 `== False`：
-       现存的老记录连 'public' 键都没有（真实数据 2 条，键只有
-       chat_log_id / comment / id / rating / timestamp），写成 `== False`
-       会把它们全漏掉 —— 表现是聊天那一路恒为 0，页面上完全看不出来。
-
-    聊天评分记录自身不带 spot，只能顺着 chat_log_id 去 chat_logs.json 找那条
-    日志的 spot。那个 spot 是「本轮自动配图命中的第一个景点」，不是游客明确
-    点评的景点 —— 是一条弱关联，界面上因此把两路条数分开写。
-
-    老日志同样没有 'spot' 键（真实数据 6 条），所以一律 `.get('spot') or ''`。
-    """
+    """仅汇总游客在该景点评论区发布的评分，使用建议不参与计算。"""
     spot = (spot or '').strip()
     if not spot:
         return None
@@ -313,26 +314,14 @@ def get_spot_feedback_summary(spot):
         r = rec.get('rating')
         return r if isinstance(r, int) and not isinstance(r, bool) and 1 <= r <= 5 else None
 
-    items = _load_json('feedback.json')
-    reviews = [f for f in items if f.get('public') and (f.get('spot') or '') == spot]
-
-    rated = [f for f in items if not f.get('public')]
-    wanted = {(f.get('chat_log_id') or '') for f in rated}
-    wanted.discard('')
-    chat = []
-    if wanted:
-        # 没有非公开记录就整个跳过 —— chat_logs.json 有 6MB，能不读就不读。
-        spot_of = {rec['id']: (rec.get('spot') or '')
-                   for rec in _load_json('chat_logs.json') if rec.get('id') in wanted}
-        chat = [f for f in rated if spot_of.get(f.get('chat_log_id') or '') == spot]
-
-    ratings = [r for r in (_rating(f) for f in reviews + chat) if r is not None]
+    reviews = get_public_feedback(spot)
+    ratings = [r for r in (_rating(f) for f in reviews) if r is not None]
     return {
         'spot': spot,
         'total': len(ratings),
         'avg': round(sum(ratings) / len(ratings), 2) if ratings else 0.0,
         'review_count': len(reviews),
-        'rating_count': len(chat),
+        'rating_count': 0,  # 保留返回契约；使用建议永不计入景点评分。
         # 形状与 get_feedback_stats() 的 distribution 一致：字符串键 '1'..'5'
         'distribution': {str(n): ratings.count(n) for n in range(1, 6)},
     }
@@ -345,8 +334,9 @@ def vote_feedback(feedback_id, username, vote):
     if vote not in ('up', 'down'):
         raise ValueError('无效的评价')
     with _w_lock:
-        items = _load_json('feedback.json')
-        record = next((f for f in items if f['id'] == feedback_id and f.get('public')), None)
+        items = _load_json('visitor_reviews.json')
+        record = next((f for f in items if f['id'] == feedback_id and f.get('public')
+                       and f.get('source') == 'visitor_comment_area'), None)
         if record is None:
             raise ValueError('该评论已不存在，请刷新')
         votes = record.setdefault('votes', {})
@@ -354,7 +344,7 @@ def vote_feedback(feedback_id, username, vote):
             del votes[username]
         else:
             votes[username] = vote
-        _save_json('feedback.json', items)
+        _save_json('visitor_reviews.json', items)
         return record
 
 
@@ -365,15 +355,16 @@ def reply_feedback(feedback_id, username, comment):
     if not comment or len(comment) > 500:
         raise ValueError('回复请输入 1～500 个字符')
     with _w_lock:
-        items = _load_json('feedback.json')
-        record = next((f for f in items if f['id'] == feedback_id and f.get('public')), None)
+        items = _load_json('visitor_reviews.json')
+        record = next((f for f in items if f['id'] == feedback_id and f.get('public')
+                       and f.get('source') == 'visitor_comment_area'), None)
         if record is None:
             raise ValueError('该评论已不存在，请刷新')
         record.setdefault('replies', []).append({
             'id': uuid.uuid4().hex, 'username': username, 'comment': comment,
             'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         })
-        _save_json('feedback.json', items)
+        _save_json('visitor_reviews.json', items)
         return record
 
 

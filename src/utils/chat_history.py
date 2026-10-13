@@ -1,13 +1,16 @@
 """Read-only, user-scoped chat history. Never trust a record id alone."""
 import html
 from src.utils.data_store import _load_json
+from src.utils.user_auth import current_account
 PAGE_SIZE=10
 
 def records(user,keyword=''):
-    username=(user or {}).get('username')
-    if not username: return []
+    if not user: return []
+    account=current_account(user)
+    username=account['username']
     keyword=(keyword or '').strip().casefold()
-    rows=[r for r in _load_json('chat_logs.json') if r.get('username')==username]
+    rows=[r for r in _load_json('chat_logs.json') if r.get('username')==username
+          and (not r.get('user_id') or r['user_id']==account['id'])]
     if keyword: rows=[r for r in rows if keyword in (str(r.get('user_message',''))+' '+str(r.get('assistant_reply',''))).casefold()]
     return sorted(rows,key=lambda r:(r.get('timestamp',''),r.get('id','')),reverse=True)
 
@@ -23,6 +26,7 @@ def detail(user,record_id):
     row=next((r for r in records(user) if r.get('id')==record_id),None)
     if row is None: return '<p class="history-empty">暂无可查看的记录。</p>'
     escape=lambda value:html.escape(str(value or ''))
-    return (f'<div class="history-entry"><p class="history-meta">{escape(row.get("timestamp"))}</p>'
+    return (f'<div class="history-entry"><p class="history-meta">{escape(row.get("timestamp"))} · '
+            f'{escape(row.get("scenic_name") or "未记录景区")} · {escape(row.get("spot") or "未记录景点")}</p>'
             f'<h4>我的提问</h4><div class="history-text">{escape(row.get("user_message"))}</div>'
             f'<h4>数字导游回复</h4><div class="history-text">{escape(row.get("assistant_reply"))}</div></div>')

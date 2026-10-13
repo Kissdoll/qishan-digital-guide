@@ -23,11 +23,18 @@ def public_feedback_page(page=1):
     return ''.join(parts), page, f'第 {page} / {pages} 页'
 
 def publish_review(user, rating, comment, spot=''):
-    """spot 为空 = 全站评价；传景点名 = 该景点的评论（见「景点评论」子页签）。"""
+    """仅评论区入口：空 spot 为景区评价，非空为独立景点评论。"""
     if not user:
         return ('请先登录后发表评论', gr.update()) + public_feedback_page()
     try:
-        save_feedback('', rating, comment, username=user['username'], public=True, spot=spot)
-    except ValueError as error:
+        from src.utils.user_auth import current_account
+        account = current_account(user)
+        if spot:
+            from src.utils.scenic_map_data import load_all_spots
+            if spot not in {row['name'] for row in load_all_spots()}:
+                raise ValueError('请选择有效景点。')
+        save_feedback('', rating, comment, username=account['username'], public=True, spot=spot,
+                      user_id=account['id'], scenic_name='旗山万佛寺')
+    except (ValueError, PermissionError) as error:
         return (str(error), gr.update()) + public_feedback_page()
     return ('评论已发布，感谢您的分享！', '') + public_feedback_page()

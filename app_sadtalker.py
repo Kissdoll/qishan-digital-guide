@@ -94,6 +94,10 @@ import gradio as gr
 from src.gradio_demo import SadTalker
 from src.utils.text2speech import TTSTalker
 from src.utils import avatar_voices, visit_planner, chat_history
+from src.utils.personal_home import home_html
+from src.utils import personal_home as personal_settings
+from src.utils.personal_center_ui import build_personal_center, choose_avatar, choose_language, update_profile
+from src.utils.work_feedback import build_work_feedback_panel
 from src.utils.popular_questions import top_questions
 from src.utils.llm_talker import LLMTalker, LLMNetworkError
 from src.utils.data_store import (log_chat, update_chat_log, backfill_render_ms,
@@ -103,7 +107,9 @@ from src.utils.data_store import (log_chat, update_chat_log, backfill_render_ms,
 from src.utils.avatar_manager import list_avatars, add_avatar, delete_avatar, rename_avatar, get_avatar_path
 from src.utils.user_auth import (login, register, ensure_admin, list_users, delete_user,
                                    change_password, ban_user, unban_user, cleanup_inactive,
-                                   add_user_by_admin)
+                                   current_account, require_section,
+                                   add_user_by_admin, set_user_role, role_label, can_open,
+                                   ROLES)
 from src.utils.public_reviews import public_feedback_page, publish_review
 from src.utils.asr_engine import transcribe
 from src.utils.recommendation import (detect_interests, get_recommendations,
@@ -764,7 +770,7 @@ def _rec_icon(name):
 
 
 def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
-                 user_state=None, pending_images=None, visit_route=None):
+                 user_state=None, pending_images=None, visit_route=None, language=None):
     """数字人对话流水线（快速模式）：用户输入 → Qwen → TTS → 语音先出。
 
     视频改由 render_video_handler 按需生成，本函数不再渲染视频，
@@ -793,11 +799,16 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
     # 但显式短路能表明这是「本来就不需要照片」，而不是「照片丢了」。
     source_image = get_avatar_path(avatar_name) if avatar_name and not live_mode else None
     requested_voice = voice
+    if language and not requested_voice:
+        return _chat_nop(chat_history_state, '请先选择有效音色；不会自动替换您保存的声音。')
     _, voice = avatar_voices.selection(avatar_name, requested_voice)
     if requested_voice and voice != requested_voice:
         return _chat_nop(chat_history_state, '所选音色已不在当前形象的可用音色中，请重新选择；未自动替换声音。')
     if not voice:
         return _chat_nop(chat_history_state, '请管理员先为这个形象配置音色库。')
+    language = language or personal_settings.voice_language(voice)
+    if language not in personal_settings.LANGUAGES or personal_settings.voice_language(voice) != language:
+        return _chat_nop(chat_history_state, '讲解语言与所选音色不匹配，请确认语言和音色后再提问。')
     _t_start = time.time()
     try:
         # 本轮携带的新图。过滤掉已被 Gradio 临时目录清掉的路径：传给 VL 一个不存在的
@@ -983,6 +994,7 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
             system_prompt += '\n本轮是设置或取消路线选择：简短确认已生效即可，不逐站介绍、不附加任何推荐。'
 
 
+        system_prompt += '\n' + personal_settings.LANGUAGE_PROMPTS[language]
         messages = [{'role': 'system', 'content': system_prompt}]
         # 历史条目只取 role/content，**images 一律丢掉**：图片是给聊天界面看的，
         # 不是给模型看的。追问不复用旧图（已确认），所以图片只在下面走 VL 那一条支线。
@@ -1146,6 +1158,7 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
             # 里那份）：后台「对话日志」要靠它把图显示出来，%TEMP% 会被清掉。
             images=turn_images,
             spot=assistant_msg.get('spot', ''),
+            user_id=(user_state or {}).get('id', ''), scenic_name='旗山万佛寺',
         )
 
         # 每积累 SUMMARY_EVERY 题，调一次千问把提问历史总结成一句画像描述。
@@ -1673,7 +1686,7 @@ def clear_chat_handler():
 # 反馈 & 管理后台函数
 # ---------------------------------------------------------------------------
 
-def submit_feedback(rating, comment):
+def submit_feedback(rating, comment, user=None):
     """游客提交反馈。
 
     ⚠️ 未选评分时**直接拒收、不入库**。旧实现在空评分时补一个中间值存进去，
@@ -1686,8 +1699,16 @@ def submit_feedback(rating, comment):
         # 「请先选择评分」的话，紧跟一次成功提交之后看，像在报错。
         return ("请先选择评分（1~5 星）再提交。提交成功后表单会自动清空，"
                 "需要再评一次请重新选择。"), gr.update(), gr.update()
-    log_id = _LAST_CHAT_LOG_ID or 'anonymous'
-    fid = save_feedback(log_id, int(rating), comment if comment else '')
+    try:
+        account = current_account(user)
+    except PermissionError as exc:
+        return str(exc), gr.update(), gr.update()
+    log_id = _LAST_CHAT_LOG_ID or ''
+    from src.utils.data_store import _load_json
+    if not any(r.get('id') == log_id and r.get('username') == account['username'] for r in _load_json('chat_logs.json')):
+        log_id = ''
+    fid = save_feedback(log_id, int(rating), comment if comment else '', username=account['username'], public=False,
+                        user_id=account['id'], scenic_name='旗山万佛寺')
     print(f'[Feedback] 已记录 {fid} (chat: {log_id})')
     # 提交成功后清空表单：一是避免同一条反馈被连点重复入库，
     # 二是让下一位游客不会看到上一位留下的评分。
@@ -3646,15 +3667,33 @@ _LOGIN_CSS = """
 }
 #lg-card #lc-submit button:hover { filter: brightness(1.07); }
 /* 提示语在设计稿里没有 —— 放在卡片下沿（卡高 450）和底部标语之间的空档里，不挤版面。
-   left/top 都是**卡内坐标**：卡底 450，再留 10px 起排。 */
+   left/top 都是**卡内坐标**：卡底 450，再留 10px 起排。
+
+   ⚠️ 它在**卡片外面**、压在背景照片上，而照片这一块是偏亮的：白字 16px 上去
+   几乎读不出来。2026-10-13 那次「注册成功了、用户却以为自己失败」就是这么来的 ——
+   注册成功会把卡片切回登录布局，提示语随之从白卡里挪到这片照片上（同一句话在
+   注册失败时却是落在白卡里的红字，看得一清二楚），于是「成功」看起来像「没反应」。
+   登录失败那句「❌ 密码错误」同样落在这里，一直是这个毛病。
+   所以这里给字配一层深色半透明胶囊底：底下是照片的哪一块都读得出来。
+
+   ⚠️ 胶囊挂在 .lg-ok / .lg-err 这两个 **span** 上，不挂在 #lc-msg 上：这两个类
+   只由服务端在**有话说**的时候包进去（见 _login_msg_html），消息清空时 span
+   不存在，照片上也就不会留一只空胶囊。 */
 #lc-msg {
     left: 0; top: calc(460 * var(--lg-u));
     width: var(--lc-w); text-align: center;
+    color: #fff;
 }
 #lc-msg p { margin: 0 !important; font-size: calc(16 * var(--lg-u)) !important; line-height: 1.3 !important; }
 #lc-msg p code, #lc-msg code { background: none !important; }
-#lc-msg .lg-err { color: #ffd2d2; }
-#lc-msg .lg-ok  { color: #c9f7d8; }
+#lc-msg .lg-ok, #lc-msg .lg-err {
+    display: inline-block;
+    padding: calc(7 * var(--lg-u)) calc(18 * var(--lg-u));
+    border-radius: calc(999 * var(--lg-u));
+    background: rgba(14, 19, 55, .68);
+}
+#lc-msg .lg-err { color: #ffc9c9; }
+#lc-msg .lg-ok  { color: #7fe3ad; }
 
 /* ---------- 底部标语 ---------- */
 /* 顶 823 → 820.5：设计稿文字墨迹 y821..834，我们 824..836，低了 2.5px。
@@ -3938,6 +3977,21 @@ _VISITOR_FEATURE_CSS = """
 #lg-card:has(#lc-register:not(.hide)) #lc-register { gap:14px!important; }
 #lg-card:has(#lc-register:not(.hide)) #lc-submit { height:54px!important; }
 #lg-card:has(#lc-register:not(.hide)) #lc-msg { color:#912c39!important; }
+/* 注册模式下 #lc-msg 跟着卡片退回普通流、落在**白卡里面**（登录模式它在卡外面、
+   压着背景照片，见上面 #lc-msg 那段）。所以那套「浅色字 + 深色胶囊」在这儿既不
+   需要也不好看：胶囊去掉，颜色换成白卡上读得清的深色一套。
+
+   ⚠️ 上面那条不带类的规则**是兜底，别删**：万一以后有人往 login_msg 里写了句
+   没包 span 的话，在白卡上它至少是红的、看得见，而不是白字白底。
+   真正决定成败颜色的是下面这两条 —— 原来只有上面那一条不分青红皂白的
+   color:#912c39!important，于是「✅ 注册成功，请登录」也被画成错误红，
+   用户正是照着这个颜色判断自己注册失败的。 */
+#lg-card:has(#lc-register:not(.hide)) #lc-msg .lg-ok,
+#lg-card:has(#lc-register:not(.hide)) #lc-msg .lg-err {
+    padding:0!important; background:none!important;
+}
+#lg-card:has(#lc-register:not(.hide)) #lc-msg .lg-ok  { color:#1f8a4c!important; }
+#lg-card:has(#lc-register:not(.hide)) #lc-msg .lg-err { color:#c0392b!important; }
 #main-tabs > .tab-nav { flex-wrap:wrap!important; overflow:visible!important; }
 #main-tabs > .tab-nav button { min-height:44px; white-space:nowrap; }
 #visitor-feedback-tab .feedback-card { display:flex !important; flex-wrap:nowrap !important; align-items:center !important; gap:10px !important; }
@@ -3977,6 +4031,27 @@ _VISITOR_FEATURE_CSS = """
 """
 
 _LOGIN_TAB_LABEL = {'login': '登录', 'register': '注册'}
+
+
+def _login_msg_html(text, ok=None):
+    """登录卡那句提示语。**颜色全靠 .lg-ok / .lg-err 这两个 span 带。**
+
+    2026-10-13 修：这两个类原先只在 CSS 里定义、**全项目没有一处写出来过**，
+    于是「成功」和「失败」看上去一模一样 —— 登录模式下都是裸的白字，注册模式下
+    都被 :has(...) 那条规则按错误红染成 #912c39。用户注册成功后看到一句红字，
+    判断自己失败了，再注册一次得到「用户已存在」。span 同时带来那层深色胶囊底
+    （见 CSS 里 #lc-msg 那段），让字压在背景照片上也读得出来。
+
+    ⚠️ 空字符串**不**包 span：清空消息（登出、复位）时得让 #lc-msg 什么都不剩，
+    否则照片上会挂着一只空胶囊。所以 `''` 原样传进来就行。
+    ok 为 None 时按文案里的 ✅/❌ 认；两边都没有按失败算（红字）。
+    """
+    text = (text or '').strip()
+    if not text:
+        return ''
+    if ok is None:
+        ok = text.startswith('✅')
+    return '<span class="%s">%s</span>' % ('lg-ok' if ok else 'lg-err', _html.escape(text))
 
 # 点到配图标题（<a href="#spot-focus=景点名">）时跳到「景区地图」并定位。
 #
@@ -5109,6 +5184,23 @@ _BLOCKS_JS = r"""
 with open(os.path.join(_HERE, 'assets', 'mobile_experience.js'), encoding='utf-8') as _mobile_js:
     _BLOCKS_JS = _BLOCKS_JS.rstrip()[:-1] + _mobile_js.read() + '\n}'
 
+with open(os.path.join(_HERE, 'assets', 'user_features.css'), encoding='utf-8') as _features_css:
+    _USER_FEATURE_CSS = _features_css.read()
+from urllib.parse import quote as _svg_quote
+with open(os.path.join(_HERE, 'assets', 'personal-user.svg'), encoding='utf-8') as _personal_svg:
+    # Gradio 将 SVG 文件按 octet-stream 返回，直接嵌入自带矢量图保证圆形人像可见。
+    _USER_FEATURE_CSS += ('#personal-home-btn::before{content:"";display:block;width:36px;height:36px;'
+                          'background:center/contain no-repeat url("data:image/svg+xml,'
+                          + _svg_quote(_personal_svg.read()) + '");}')
+_BLOCKS_JS = _BLOCKS_JS.rstrip()[:-1] + """
+  function namePersonalHomeButton() {
+    var button = document.querySelector('#personal-home-btn');
+    if (button) { button.setAttribute('aria-label', '个人中心'); button.setAttribute('title', '个人中心'); }
+  }
+  namePersonalHomeButton();
+  new MutationObserver(namePersonalHomeButton).observe(document.documentElement, {childList:true, subtree:true});
+}"""
+
 
 def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
     global SADTALKER_INSTANCE, TTS_INSTANCE, LLM_INSTANCE
@@ -5156,13 +5248,14 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
     # --- UI ---
     ensure_admin()
     with gr.Blocks(analytics_enabled=False, title="旗山万佛寺 · AI 数字导游",
-                   css=CSS, js=_BLOCKS_JS, theme=gr.themes.Soft()) as demo:
+                   css=CSS + _USER_FEATURE_CSS,
+                   js=_BLOCKS_JS, theme=gr.themes.Soft()) as demo:
 
         user_state = gr.State(None)
         # 浏览器把「这是不是手机」报回来。服务端看不见视口，而「移动端不给管理后台」
         # 这条规矩必须在**服务端**判 —— 前端的 _admin_tab_js 是死的（见 :2955 那段
         # 注释：gradio 4.44.1 不执行 gr.HTML 里的 <script>），真正管事的是
-        # handle_login 里那个 gr.update(visible=is_admin)。
+        # handle_login 里那两个 gr.update(visible=show_ops / show_admin)。
         # 所以这里用 demo.load(None, None, device_state, js=...) 让浏览器算一次、
         # 把结果写进这个隐藏组件，登录时当参数读。
         # ⚠️ 这条 js-only load 在本版 gradio 上实测可行（探针
@@ -5306,8 +5399,8 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 with gr.Row(elem_id="rt-actions"):
                     route_skip_btn = gr.Button("暂时跳过", elem_id="rt-skip")
                     route_go_btn = gr.Button("开启本次游览", elem_id="rt-go")
-                gr.HTML("<div class='rt-note'>本次选择仅用于当前浏览，"
-                        "不会保存个人信息</div>", elem_id="rt-foot")
+                gr.HTML("<div class='rt-note'>本次选择用于导览取向，"
+                        "可在个人中心保存为默认偏好</div>", elem_id="rt-foot")
 
         def _visit_pick_outputs(route_id):
             """选/清同一条路线的**全部**可视输出：signal + 已选那行 + 四张卡的状态。
@@ -5396,31 +5489,42 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
             #    仍然能触发（探针量版面时用得上），但**游客点不到**。
             route_open_btn = gr.Button("游览偏好", visible=False, size='sm', variant='secondary',
                                        elem_classes="top-btn", elem_id="route-open-btn")
-            change_pwd_btn = gr.Button("修改密码", size='sm', variant='secondary', elem_classes="top-btn")
-            logout_btn = gr.Button("退出登录", size='sm', variant='stop', elem_classes="top-btn")
+            personal_home_btn = gr.Button('',
+                                          size='sm', scale=0, min_width=44,
+                                          elem_id='personal-home-btn', elem_classes='top-btn')
+            personal_entry = gr.HTML('', elem_id='personal-entry')
 
         route_open_btn.click(fn=_open_visit_overlay, inputs=[route_signal],
                              outputs=[route_hider, route_pick_msg],
                              show_progress="hidden")
 
-        # ---- 修改密码表单（默认隐藏） ----
-        with gr.Row(visible=False) as change_pwd_row:
-            with gr.Column():
-                gr.Markdown("### 修改密码")
-                pwd_old = gr.Textbox(label="旧密码", type="password")
-                pwd_new = gr.Textbox(label="新密码", type="password")
-                pwd_confirm = gr.Textbox(label="确认新密码", type="password")
-                with gr.Row():
-                    pwd_submit_btn = gr.Button("确认修改", variant='primary', size='sm')
-                    pwd_cancel_btn = gr.Button("取消", size='sm')
-                pwd_msg = gr.Markdown("")
+        # 所有角色共用的个人主页，底部集中放置账号操作。
+        with gr.Column(visible=False, elem_id='personal-home') as personal_page:
+            with gr.Row():
+                gr.Markdown('# 个人中心')
+                personal_back_btn = gr.Button('返回应用', size='sm', scale=0, elem_id='personal-back')
+            center = build_personal_center(user_state)
+            personal_content = center.content
+            with gr.Row(visible=False, elem_id='personal-password-form') as change_pwd_row:
+                with gr.Column():
+                    gr.Markdown("### 修改密码")
+                    pwd_old = gr.Textbox(label="旧密码", type="password")
+                    pwd_new = gr.Textbox(label="新密码", type="password")
+                    pwd_confirm = gr.Textbox(label="确认新密码", type="password")
+                    with gr.Row():
+                        pwd_submit_btn = gr.Button("确认修改", variant='primary', size='sm')
+                        pwd_cancel_btn = gr.Button("取消", size='sm')
+                    pwd_msg = gr.Markdown("")
+            with gr.Row(elem_id='personal-actions'):
+                change_pwd_btn = gr.Button('修改密码', variant='secondary', elem_id='personal-change-password')
+                logout_btn = gr.Button('切换用户', variant='secondary', elem_id='personal-switch-user')
 
         with gr.Tabs(visible=False, elem_id="main-tabs") as tabs:
 
             # =================================================================
             # Tab 1: AI 数字导游
             # =================================================================
-            with gr.TabItem("AI 数字导游"):
+            with gr.TabItem("AI 数字导游", id='guide'):
 
                 # 上半行：形象 + 设置（左）+ 对话（右）
                 with gr.Row():
@@ -5490,9 +5594,13 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                 )
                         gr.Markdown("---")
                         voice_choices, default_voice = avatar_voices.selection(_LIVE2D_CHOICE)
+                        default_language = personal_settings.voice_language(default_voice) or 'zh-CN'
+                        language_select = gr.Dropdown(personal_settings.language_choices(_LIVE2D_CHOICE),
+                                                      value=default_language, label='讲解语言（文字与语音）')
+                        preference_notice = gr.Markdown('')
                         voice_select = gr.Dropdown(
                             label="语音音色",
-                            choices=voice_choices,
+                            choices=personal_settings.voice_choices(_LIVE2D_CHOICE, default_language),
                             value=default_voice
                         )
                         model_select = gr.Dropdown(
@@ -5733,7 +5841,8 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 # 想找那块的历史请看 git log，别在这里留半截注释。
 
                 # 游客反馈
-                with gr.Accordion("📝 使用反馈", open=False, elem_id="guide-feedback"):
+                with gr.Accordion("📝 使用建议", open=False, elem_id="guide-feedback"):
+                    gr.Markdown('向产品团队提出使用建议，仅供内部查看。游览评价请在“游客评论区”发布。')
                     with gr.Row():
                         # ⚠️ value 必须是 None（不预选）。预选满分 = 游客不改就产出一条
                         # 5 星，后台的「差评率(≤2 星)」永远为 0，报告二要的差评预警
@@ -5844,7 +5953,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     fn=chat_handler,
                     inputs=[pending_msg, chat_history_state, avatar_dropdown,
                             voice_select, model_select, user_state, pending_images,
-                            route_signal],
+                            route_signal, language_select],
                     outputs=CHAT_OUTPUTS, show_progress="hidden"
                 ).then(
                     # 自动渲染：不再等游客点「🎬 生成数字人视频」（按钮已删）。
@@ -5872,7 +5981,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     fn=chat_handler,
                     inputs=[pending_msg, chat_history_state, avatar_dropdown,
                             voice_select, model_select, user_state, pending_images,
-                            route_signal],
+                            route_signal, language_select],
                     outputs=CHAT_OUTPUTS, show_progress="hidden"
                 ).then(
                     fn=complete_video_reply,
@@ -5950,17 +6059,22 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     return (gr.update(visible=live),        # live2d_col
                             gr.update(visible=not live),    # photo_col
                             get_avatar_path(name),
-                            gr.update(choices=avatar_voices.selection(name)[0],
-                                      value=avatar_voices.selection(name)[1]))
+                            gr.update())
 
                 avatar_dropdown.change(
                     fn=_on_avatar_change,
                     inputs=[avatar_dropdown],
                     outputs=[live2d_col, photo_col, avatar_preview, voice_select], show_progress="hidden"
                 )
+                # .input only handles deliberate user selection; restoring saved settings
+                # must not trigger a default voice overwrite through .change.
+                avatar_dropdown.input(choose_avatar, [avatar_dropdown, language_select, voice_select],
+                                      [language_select, voice_select], show_progress='hidden')
+                language_select.input(choose_language, [avatar_dropdown, language_select, voice_select],
+                                      voice_select, show_progress='hidden')
                 fb_submit.click(
                     fn=submit_feedback,
-                    inputs=[fb_rating, fb_comment],
+                    inputs=[fb_rating, fb_comment, user_state],
                     # 后两个 output 是「提交成功后清空表单」用的；评分被拒收时
                     # 返回的是 no-op update，表单原样留着让游客补选。
                     outputs=[fb_result, fb_rating, fb_comment]
@@ -6030,15 +6144,16 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                       [location_signal, visit_choice, visit_current], [location_status, visit_result], show_progress="hidden")
 
 
-            with gr.TabItem("游客反馈", elem_id="visitor-feedback-tab") as public_feedback_tab:
-                gr.Markdown("# 游客反馈\n看看其他游客的评论与评分，也欢迎分享您的游览体验。昵称将隐藏部分字符，请勿发布联系方式等隐私信息。")
+            with gr.TabItem("游客评论区", elem_id="visitor-feedback-tab") as public_feedback_tab:
+                gr.Markdown("# 游客评论区\n分享景区及景点的游览体验，查看其他游客的评论并参与讨论。昵称将隐藏部分字符，请勿发布联系方式等隐私信息。")
+                gr.Markdown('标记为“演示评论”的内容为展示数据，不代表真实游客评价。')
                 from src.utils.review_discussion import build_feedback_panel, spot_summary_html
                 from src.utils.scenic_map_data import load_all_spots
 
                 # 2026-10-09 分两个子页签：全站评价是总流（景点评论也进这里），
                 # 景点评论按景点收。两块共用 build_feedback_panel 那套卡片/点赞/回复。
                 with gr.Tabs() as visitor_feedback_tabs:
-                    with gr.TabItem("全站评价"):
+                    with gr.TabItem("景区评价"):
                         review_feed, review_status, review_page_label, review_page, refresh_reviews = build_feedback_panel(user_state, 10)
                         review_rating = gr.Radio([1, 2, 3, 4, 5], value=5, label="游览评分", interactive=True)
                         review_comment = gr.Textbox(label="我的评论", lines=3, placeholder="写下您的游览体验（1～500 字）")
@@ -6104,6 +6219,11 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                              ).then(refresh_spot_summary, [spot_pick], [spot_summary],
                                                     show_progress='hidden')
 
+            with gr.TabItem('工作反馈', visible=False, id='work-feedback', elem_id='work-feedback-tab') as work_tab_item:
+                work_workspace, work_outputs, work_filter, work_selection = build_work_feedback_panel(user_state)
+                work_tab_item.select(work_workspace, [user_state, work_filter, work_selection], work_outputs,
+                                     show_progress='hidden')
+
             # ---- 两个后台板块的公共前置 ----
             # 路演演示数据提示条要**两个板块都出**：运营数据里是合成提问，后台管理里
             # 是演示账号与反馈，只挂一边的话另一边看着像真实统计。
@@ -6145,7 +6265,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         heat_table = gr.Dataframe(headers=['景点', '模拟到访次数', '高峰小时'], interactive=False)
                         heat_day.change(heat_report, [heat_day], [heat_plot, heat_table])
 
-                    with gr.TabItem("运营概况"):
+                    with gr.TabItem("用户对话分析"):
                         # 原「运营数据」板块搬来的三件（2026-09-29），2026-10-08 又跟着
                         # 用户要求搬回一个叫「运营数据」的顶层页签里 —— 名字回来了，
                         # 但落点是**子** Tab，位置和取数函数都没变。
@@ -6227,7 +6347,8 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                             analysis_btn = gr.Button("生成报表", size='sm')
                         analysis_report = gr.HTML("点击「生成报表」查看反馈趋势与游客诉求", elem_classes="fb-report")
 
-                        def _feedback_report(days):
+                        def _feedback_report(days, user):
+                            require_section(user, 'ops')
                             """左栏显示评分统计，右栏显示游客诉求。"""
                             data = get_feedback_analysis(days=int(days) if days else 30)
                             if data['total'] == 0:
@@ -6306,7 +6427,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                     + md.render('\n'.join(left_lines)) + '</section><section aria-label="游客关注与服务痛点">'
                                     + md.render('\n'.join(lines) or '暂无游客诉求数据') + '</section></div>')
 
-                        analysis_btn.click(fn=_feedback_report, inputs=[analysis_days],
+                        analysis_btn.click(fn=_feedback_report, inputs=[analysis_days, user_state],
                                            outputs=[analysis_report])
 
                         # ---- 评分分布（2026-10-08 由独立子 Tab 并进本页签最下面） ----
@@ -6522,7 +6643,8 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         log_table.select(fn=_log_pick, inputs=[log_page_state],
                                          outputs=[log_gallery])
 
-                    with gr.TabItem("游客反馈记录"):
+                    with gr.TabItem("使用建议记录"):
+                        gr.Markdown('仅供内部查看的数字人使用建议；游客评论区的景区、景点评价独立保存。')
                         fb_page_state = gr.State({'page': 1})
                         fb_refresh_btn = gr.Button("刷新反馈", size='sm')
                         fb_table = gr.Dataframe(
@@ -6535,8 +6657,9 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                             fb_next_btn = gr.Button("下一页 ▶", size='sm', scale=1)
                         fb_fb_status = gr.Markdown("")
 
-                        def _fb_query(page_state):
+                        def _fb_query(page_state, user):
                             """分页查询反馈"""
+                            require_section(user, 'console')
                             page = page_state.get('page', 1) if page_state else 1
                             total = count_feedback(days=30)
                             total_pages = max(1, (total + FB_PAGE_SIZE - 1) // FB_PAGE_SIZE)
@@ -6565,31 +6688,31 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                     gr.update(value=f"第 {page}/{total_pages} 页"),
                                     new_state)
 
-                        def _fb_refresh():
+                        def _fb_refresh(user):
                             """刷新反馈（重置到第1页）"""
-                            return _fb_query({'page': 1})
+                            return _fb_query({'page': 1}, user)
 
-                        def _fb_prev_page(page_state):
+                        def _fb_prev_page(page_state, user):
                             """上一页"""
                             if page_state is None:
-                                return _fb_query({'page': 1})
+                                return _fb_query({'page': 1}, user)
                             page_state['page'] = max(1, page_state.get('page', 1) - 1)
-                            return _fb_query(page_state)
+                            return _fb_query(page_state, user)
 
-                        def _fb_next_page(page_state):
+                        def _fb_next_page(page_state, user):
                             """下一页"""
                             if page_state is None:
-                                return _fb_query({'page': 1})
+                                return _fb_query({'page': 1}, user)
                             total = count_feedback(days=30)
                             total_pages = max(1, (total + FB_PAGE_SIZE - 1) // FB_PAGE_SIZE)
                             page_state['page'] = min(total_pages, page_state.get('page', 1) + 1)
-                            return _fb_query(page_state)
+                            return _fb_query(page_state, user)
 
-                        fb_refresh_btn.click(fn=_fb_refresh, inputs=[],
+                        fb_refresh_btn.click(fn=_fb_refresh, inputs=[user_state],
                                              outputs=[fb_table, fb_fb_status, fb_page_label, fb_page_state])
-                        fb_prev_btn.click(fn=_fb_prev_page, inputs=[fb_page_state],
+                        fb_prev_btn.click(fn=_fb_prev_page, inputs=[fb_page_state, user_state],
                                           outputs=[fb_table, fb_fb_status, fb_page_label, fb_page_state])
-                        fb_next_btn.click(fn=_fb_next_page, inputs=[fb_page_state],
+                        fb_next_btn.click(fn=_fb_next_page, inputs=[fb_page_state, user_state],
                                           outputs=[fb_table, fb_fb_status, fb_page_label, fb_page_state])
 
                     # ---- 形象与音色管理 ----
@@ -6786,13 +6909,34 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         _initial_users = list_users()
                         _initial_names = [u['username'] for u in _initial_users if u['username'] != 'admin']
 
+                        # 角色下拉：**显示中文、值是存进 users.json 的 role 键**。
+                        # gradio 的 Dropdown 支持 (标签, 值) 这种元组选项，回调拿到的
+                        # 就是值本身，所以 set_user_role 收到 'staff' 这类键，不必再翻一次。
+                        _role_choices = [(spec['label'], key) for key, spec in ROLES.items()]
+
+                        def _role_scope(spec):
+                            """一个角色能看到哪些板块，写成一句话放在界面上。
+                            没有这行的话「产品开发人员」和「后台管理员」从名字上分不出
+                            差别（一个多一块「运营数据」），选错了页面上没有任何提示。
+                            """
+                            if spec['ops'] and spec['console']:
+                                return '全部板块'
+                            extra = [n for n, on in (('运营数据', spec['ops']),
+                                                     ('后台管理', spec['console']),
+                                                     ('工作反馈', spec.get('work'))) if on]
+                            return ('前台四板块＋' + '＋'.join(extra)) if extra else '前台四板块'
+
+                        gr.Markdown("角色可见范围：" + "；".join(
+                            "%s＝%s" % (spec['label'], _role_scope(spec))
+                            for spec in ROLES.values()))
+
                         def _refresh_user_list():
                             users = list_users()
                             if not users:
                                 return (gr.update(value=[]),
                                         "暂无用户",
                                         gr.update(choices=[]))
-                            rows = [[u['username'], u['role'], u.get('status', 'active'),
+                            rows = [[u['username'], role_label(u.get('role')), u.get('status', 'active'),
                                      u.get('last_login', '-')[:16] if u.get('last_login') else '-']
                                     for u in users]
                             names = [u['username'] for u in users if u['username'] != 'admin']
@@ -6805,7 +6949,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         user_table = gr.Dataframe(
                             headers=['用户名', '角色', '状态', '最后登录'],
                             label="用户列表", row_count=8,
-                            value=[[u['username'], u['role'], u.get('status', 'active'),
+                            value=[[u['username'], role_label(u.get('role')), u.get('status', 'active'),
                                     u.get('last_login', '-')[:16] if u.get('last_login') else '-']
                                    for u in _initial_users]
                         )
@@ -6818,11 +6962,14 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                 new_user_pwd = gr.Textbox(label="密码", type="password", placeholder="输入密码...")
                                 new_user_phone = gr.Textbox(label="电话号码（必填）")
                                 new_user_email = gr.Textbox(label="邮箱（必填）")
+                                new_user_role = gr.Dropdown(
+                                    label="角色", choices=_role_choices, value='user',
+                                    info="决定这个账号登录后能看到哪些板块")
                                 new_user_btn = gr.Button("新增用户", variant='primary', size='sm')
                                 new_user_msg = gr.Markdown("")
 
                             with gr.Column(scale=1):
-                                gr.Markdown("**封禁/解封**")
+                                gr.Markdown("**封禁 / 解封 / 改角色**")
                                 ban_select = gr.Dropdown(
                                     label="选择用户", choices=_initial_names,
                                     value=_initial_names[0] if _initial_names else None
@@ -6830,7 +6977,15 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                 with gr.Row():
                                     ban_btn = gr.Button("封禁", variant='stop', size='sm')
                                     unban_btn = gr.Button("解封", size='sm')
+                                # 改角色复用同一个「选择用户」下拉，不另开一个 ——
+                                # 两个都叫「选择用户」的下拉并排摆着，改角色时点错那个
+                                # 的表现是「封禁了本该升职的人」，页面上不会报错。
+                                new_role = gr.Dropdown(
+                                    label="新角色", choices=_role_choices, value='user',
+                                    info="改完立即生效，被改的人需要重新登录")
+                                role_btn = gr.Button("修改角色", variant='primary', size='sm')
                                 ban_msg = gr.Markdown("")
+                                role_msg = gr.Markdown("")
 
                             with gr.Column(scale=1):
                                 gr.Markdown("**清理僵尸账号**")
@@ -6839,12 +6994,15 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                 cleanup_msg = gr.Markdown("")
 
                         # 事件绑定
-                        def _admin_add_user(name, pwd, phone, email):
+                        def _admin_add_user(name, pwd, phone, email, role, user):
+                            require_section(user, 'console')
                             if not name or not name.strip():
                                 return ("", "", "❌ 请输入用户名") + _refresh_user_list()
                             if not pwd or len(pwd) < 4:
                                 return (gr.update(), gr.update(), "❌ 密码至少4位") + _refresh_user_list()
-                            ok, msg = add_user_by_admin(name.strip(), pwd, phone, email)
+                            # role 走关键字传参：add_user_by_admin 的 role 在签名末尾，
+                            # 按位置写容易跟 phone 串位（见那边的注释）。
+                            ok, msg = add_user_by_admin(name.strip(), pwd, phone, email, role=role)
                             prefix = "✅" if ok else "❌"
                             if ok:
                                 return ("", "", f"{prefix} {msg}") + _refresh_user_list()
@@ -6853,12 +7011,14 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
 
                         new_user_btn.click(
                             fn=_admin_add_user,
-                            inputs=[new_user_name, new_user_pwd, new_user_phone, new_user_email],
+                            inputs=[new_user_name, new_user_pwd, new_user_phone, new_user_email,
+                                    new_user_role, user_state],
                             outputs=[new_user_name, new_user_pwd, new_user_msg,
                                      user_table, user_status, ban_select]
                         )
 
-                        def _admin_ban(name):
+                        def _admin_ban(name, user):
+                            require_section(user, 'console')
                             if not name:
                                 return ("❌ 请选择用户",) + _refresh_user_list()
                             ok, msg = ban_user(name)
@@ -6866,11 +7026,12 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
 
                         ban_btn.click(
                             fn=_admin_ban,
-                            inputs=[ban_select],
+                            inputs=[ban_select, user_state],
                             outputs=[ban_msg, user_table, user_status, ban_select]
                         )
 
-                        def _admin_unban(name):
+                        def _admin_unban(name, user):
+                            require_section(user, 'console')
                             if not name:
                                 return ("❌ 请选择用户",) + _refresh_user_list()
                             ok, msg = unban_user(name)
@@ -6878,11 +7039,25 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
 
                         unban_btn.click(
                             fn=_admin_unban,
-                            inputs=[ban_select],
+                            inputs=[ban_select, user_state],
                             outputs=[ban_msg, user_table, user_status, ban_select]
                         )
 
-                        def _admin_cleanup():
+                        def _admin_set_role(name, role, user):
+                            require_section(user, 'console')
+                            if not name:
+                                return ("❌ 请选择用户",) + _refresh_user_list()
+                            ok, msg = set_user_role(name, role)
+                            return (f"{'✅' if ok else '❌'} {msg}",) + _refresh_user_list()
+
+                        role_btn.click(
+                            fn=_admin_set_role,
+                            inputs=[ban_select, new_role, user_state],
+                            outputs=[role_msg, user_table, user_status, ban_select]
+                        )
+
+                        def _admin_cleanup(user):
+                            require_section(user, 'console')
                             count, names = cleanup_inactive(days=40)
                             if count == 0:
                                 return "没有需要清理的僵尸账号", *_refresh_user_list()
@@ -6890,7 +7065,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
 
                         cleanup_btn.click(
                             fn=_admin_cleanup,
-                            inputs=[],
+                            inputs=[user_state],
                             outputs=[cleanup_msg, user_table, user_status, ban_select]
                         )
 
@@ -6917,16 +7092,17 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 #
                 # 注意：**重复点当前已选中的那个 Tab 不会再触发**（同理），所以停在
                 # 「运营数据」上想刷新最新数字，仍然用它里面的「刷新数据」按钮。
-                def _on_ops_tab_select(profile_user):
+                def _on_ops_tab_select(profile_user, user):
                     """运营概况 / 多维度游客画像 / 用户画像 / 反馈趋势分析 自动加载。"""
                     # ⚠️ `_refresh_profile` 返回 3 元组，所以这里是**直接相加**，
                     # 不再给它套一层括号 —— 多套一层就会把整个元组当成一个元素塞进去，
                     # 输出个数对不上。
                     # 把 profile_user 传进来（而不是每次都传 None）是为了让管理员切到别的
                     # 子 Tab 再切回来时，选中的用户不会被重置成列表第一个。
+                    require_section(user, 'ops')
                     return (_refresh_dashboard() + _refresh_profile(30)
                             + _refresh_user_profiles(profile_user)
-                            + (_feedback_report(30),))
+                            + (_feedback_report(30, user),))
 
                 # 顺序：dashboard 4 + profile 3 + user 4 + analysis 1 = 12。
                 _OPS_TAB_OUTPUTS = [
@@ -6935,21 +7111,22 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     profile_user_dd, profile_stats, profile_table, profile_detail,
                     analysis_report]
 
-                def _on_admin_tab_select():
+                def _on_admin_tab_select(user):
                     """游客反馈记录 / 对话记录 自动加载。顺序：fb 4 + log 5 = 9。"""
-                    return _fb_refresh() + _log_query(7)
+                    require_section(user, 'console')
+                    return _fb_refresh(user) + _log_query(7)
 
                 _ADMIN_TAB_OUTPUTS = [
                     fb_table, fb_fb_status, fb_page_label, fb_page_state,
                     log_table, log_status, log_page_label, log_page_state, log_gallery]
 
-                ops_tab_item.select(fn=_on_ops_tab_select, inputs=[profile_user_dd],
+                ops_tab_item.select(fn=_on_ops_tab_select, inputs=[profile_user_dd, user_state],
                                     outputs=_OPS_TAB_OUTPUTS)
-                ops_tabs.select(fn=_on_ops_tab_select, inputs=[profile_user_dd],
+                ops_tabs.select(fn=_on_ops_tab_select, inputs=[profile_user_dd, user_state],
                                 outputs=_OPS_TAB_OUTPUTS)
-                admin_tab_item.select(fn=_on_admin_tab_select, inputs=[],
+                admin_tab_item.select(fn=_on_admin_tab_select, inputs=[user_state],
                                       outputs=_ADMIN_TAB_OUTPUTS)
-                admin_tabs.select(fn=_on_admin_tab_select, inputs=[],
+                admin_tabs.select(fn=_on_admin_tab_select, inputs=[user_state],
                                   outputs=_ADMIN_TAB_OUTPUTS)
 
                 # 还要再补两条：上面 *_tab_item.select 只在「从别的顶层页签切进来」时发，
@@ -6973,20 +7150,24 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
         # =================================================================
         # 登录 / 注册 / 登出 事件
         # =================================================================
-        def _admin_tab_js(show):
-            """注入 JS 强制 隐藏/显示 管理后台标签按钮
+        def _admin_tab_js(show_ops, show_admin):
+            """注入 JS 强制 隐藏/显示 两个后台板块的标签按钮
 
             ⚠️ 这里的 JS **根本不执行**（gr.HTML 里的 script 在 gradio 4.44.1 不会跑），
             真正管用的机制是 SESSION_HEAD_OUTPUTS 里那两个页签上的 gr.update(visible=…)。
-            留着它只是因为历史上靠它，删掉会让人以为少了一道护栏；改板块名时**必须
-            一起改**（运营数据 / 后台管理），否则这段代码与真实机制的说法就对不上了。
+            留着它只是因为历史上靠它，删掉会让人以为少了一道护栏；改板块名或改角色
+            可见性时**必须一起改**，否则这段代码与真实机制的说法就对不上了。
+
+            2026-10-13 之前两个页签**同一道门**（一个布尔量管俩）；用户要求细分角色后
+            不再同步：景区工作者只开「运营数据」、后台管理员只开「后台管理」，
+            所以这里收两个布尔量，各管各的。
             """
-            # 两个顶层页签同一道门：拆板块前只有「管理后台」一个，2026-10-08 起是两个。
-            names = "'运营数据','后台管理'"
-            display = "''" if show else "'none'"
-            return ("<script>(function(){var n=[" + names + "],b=document.querySelectorAll"
+            def _rule(name, show):
+                return ("{n:'" + name + "',d:" + ("''" if show else "'none'") + "}")
+            items = ",".join([_rule('运营数据', show_ops), _rule('后台管理', show_admin)])
+            return ("<script>(function(){var n=[" + items + "],b=document.querySelectorAll"
                     "('button,[role=\"tab\"]');for(var i=0;i<b.length;i++){for(var j=0;j<n.length;j++){"
-                    "if(b[i].textContent.includes(n[j])){b[i].style.display=" + display + ";}}}})()</script>")
+                    "if(b[i].textContent.includes(n[j].n)){b[i].style.display=n[j].d;}}}})()</script>")
 
         def _login_hider_js(hide):
             """通过 CSS 注入强制 隐藏/显示 登录遮罩
@@ -7053,22 +7234,30 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
         def handle_login(username, password, device_raw):
             ok, msg, user = login(username, password)
             if ok:
-                role_text = "管理员" if user['role'] == 'admin' else "用户"
-                # 移动端**不出管理后台**，管理员登录也一样 —— 手机上只有
-                # 「AI 数字导游」和「景区地图」两个板块。位置在这里而不是在
-                # 前端藏一下：gradio 的 admin_tab_item 是靠这个 gr.update 显隐的，
-                # 在这里 AND 掉，标签根本不会被渲染出来。
-                is_admin = (user['role'] == 'admin'
-                            and not _device_is_mobile(device_raw))  # 模块级那个
+                role_text = role_label(user['role'])
+                # 角色 → 能看哪两块后台板块。判据全在 user_auth.ROLES 那张表里
+                # （唯一定义处），这里只负责取用，不再写 if role == 'admin'：
+                #   产品开发人员  运营数据 + 后台管理
+                #   后台管理员    后台管理
+                #   景区工作者    运营数据
+                #   普通游客      两块都没有
+                #
+                # 移动端两块**都不下发**，任何角色一视同仁 —— 手机上只有
+                # 「AI 数字导游」和「景区地图」。位置在这里而不是前端藏一下：
+                # 页签就是靠下面这两行 gr.update(visible=…) 显隐的，在这里 AND 掉，
+                # 标签根本不会被渲染出来。
+                on_mobile = _device_is_mobile(device_raw)  # 模块级那个
+                show_ops = can_open(user['role'], 'ops') and not on_mobile
+                show_admin = can_open(user['role'], 'console') and not on_mobile
                 return (
                     user,                                    # user_state
                     gr.update(visible=False),                # login_col
                     gr.update(visible=True),                 # header_row
-                    gr.update(visible=True),                 # tabs
-                    f"欢迎，{user['username']}（{role_text}）", # user_info
-                    gr.update(visible=is_admin),             # admin_tab_item
-                    msg,                                     # login_msg
-                    _admin_tab_js(is_admin),                 # admin_tab_hider
+                    gr.update(visible=True, selected='guide'), # tabs
+                    f"欢迎，{_html.escape(personal_settings.mask_contact(current_account(user).get('nickname') or user['username']))}（{role_text}）", # user_info
+                    gr.update(visible=show_admin),           # admin_tab_item
+                    _login_msg_html(msg, True),                # login_msg
+                    _admin_tab_js(show_ops, show_admin),     # admin_tab_hider
                     _login_hider_js(True),                   # login_hider
                     # 登录成功 → 弹出「本次游览偏好」。
                     # ⚠️ 这里必须是 **False**（= 让浮层显示）。曾经写成 True，
@@ -7078,9 +7267,12 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     # ⚠️ 失败分支里这一项是 gr.update()（不动），**不是** True：
                     #    游客在浮层里选到一半、手滑点了登录，不该被赶出去。
                     _route_hider_js(False),                 # route_hider
-                    # 「运营数据」与「后台管理」是**两个**顶层页签，同一道门：
-                    # 两者一起开、一起关，少给一个就会留下一个点得进去的空板块。
-                    gr.update(visible=is_admin),             # ops_tab_item
+                    # 「运营数据」与「后台管理」是**两个**顶层页签，各开各的：
+                    # 景区工作者只开前一块、后台管理员只开后一块、产品开发人员两块都开。
+                    # 显隐判据与 admin_tab_item 同一张表，别在这里另写一套。
+                    gr.update(visible=show_ops),             # ops_tab_item
+                    gr.update(visible=False),                # personal_page
+                    gr.update(visible=can_open(user['role'], 'work')), # work_tab_item
                 ) + _reset_chat_session()
             else:
                 return (
@@ -7090,13 +7282,15 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     gr.update(),                             # tabs
                     gr.update(),                             # user_info
                     gr.update(),                             # admin_tab_item
-                    f"❌ {msg}",                             # login_msg
-                    _admin_tab_js(False),                    # admin_tab_hider
+                    _login_msg_html(f"❌ {msg}", False),      # login_msg
+                    _admin_tab_js(False, False),             # admin_tab_hider
                     _login_hider_js(False),                  # login_hider
                     gr.update(),                             # route_hider（不动，见上）
                     # 登录失败：两个后台页签一律不动 —— 失败分支本来就该「什么都不改」，
                     # 此刻页签是 hidden，乱下发一次 visible=True 反而会把后台露出来。
                     gr.update(),                             # ops_tab_item
+                    gr.update(visible=False),                # personal_page
+                    gr.update(visible=False),                # work_tab_item
                 ) + _reset_chat_session()
 
         # 提交按钮在 SESSION_OUTPUTS 之后还要下发的组件个数，顺序与
@@ -7126,12 +7320,12 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
             # 混在一条消息里会让人以为账号被别人占了。
             if (password or '') != (confirm or ''):
                 blank = tuple(gr.update() for _ in range(len(SESSION_OUTPUTS)))
-                head = blank[:6] + ("❌ 两次输入的密码不一致",) + blank[7:]
+                head = blank[:6] + (_login_msg_html("❌ 两次输入的密码不一致", False),) + blank[7:]
                 return head + tuple(gr.update() for _ in range(TAB_TAIL))
             ok, msg = register(username, password, phone=phone, email=email)
             # 注册不碰会话状态：只有 index 6（login_msg）有值，其余 no-op
             blank = tuple(gr.update() for _ in range(len(SESSION_OUTPUTS)))
-            head = blank[:6] + (("✅ " if ok else "❌ ") + msg,) + blank[7:]
+            head = blank[:6] + (_login_msg_html(("✅ " if ok else "❌ ") + msg, ok),) + blank[7:]
             if not ok:
                 return head + tuple(gr.update() for _ in range(TAB_TAIL))
             # 注册成功 -> 自动切回「登录」页签，用户名留着、密码清掉，省一步手动切。
@@ -7153,15 +7347,17 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 gr.update(visible=True),    # login_col
                 gr.update(visible=False),   # header_row
                 gr.update(visible=False),   # tabs
-                gr.update(),                # user_info
+                '',                         # user_info
                 gr.update(visible=False),   # admin_tab_item
                 "",                         # login_msg
-                _admin_tab_js(False),       # admin_tab_hider
+                _admin_tab_js(False, False),# admin_tab_hider
                 _login_hider_js(False),     # login_hider
                 _route_hider_js(True),      # route_hider：登出时把浮层也收掉，
                                             # 否则下一位游客看到的登录页上盖着一张卡
                 gr.update(visible=False),   # ops_tab_item（与 admin_tab_item 同进同退）
-            ) + _reset_chat_session()
+                gr.update(visible=False),   # personal_page
+                gr.update(visible=False),   # work_tab_item
+            ) + _reset_chat_session() + ('', '')  # 清空上一位用户的登录账号及密码。
 
         # 登录/登出都要清掉上一位游客的对话上下文，见 _reset_chat_session 的注释。
         # 末尾那一截必须与 _reset_chat_session() 的返回元组一一对应 —— 下面那条
@@ -7179,7 +7375,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
         #    落到别的组件上 —— 页面不报错、只是提示不出现。往尾部追加不受影响。
         SESSION_HEAD_OUTPUTS = [user_state, login_col, header_row, tabs, user_info,
                                 admin_tab_item, login_msg, admin_tab_hider,
-                                login_hider, route_hider, ops_tab_item]
+                                login_hider, route_hider, ops_tab_item, personal_page, work_tab_item]
         SESSION_TAIL_OUTPUTS = [chatbot, chat_history_state, pending_msg,
                                 render_payload, avatar_dropdown,
                                 pending_images, user_image,
@@ -7239,11 +7435,68 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
         def _reset_frontend_panels():
             return (gr.update(visible=False), '', gr.update(choices=[], value=None), 0, '', '',
                     gr.update(value=None), gr.update(value=visit_planner.GPS_LOCATION), visit_planner.overview(), '请选择一条路线和当前位置。',
-                    '', visit_planner.location_status(''), '', '', 5)
+                    '', visit_planner.location_status(''), '', '', 5,
+                    '', '', 5, '', '', gr.update(value=None))
 
         frontend_panel_outputs = [history_panel, history_search, history_choices, history_page_state,
                                   history_page_label, history_content, visit_choice, visit_current, visit_intro, visit_result,
-                                  location_signal, location_status, review_comment, review_result, review_rating]
+                                  location_signal, location_status, review_comment, review_result, review_rating,
+                                  spot_comment, spot_result, spot_rating, fb_comment, fb_result, fb_rating]
+
+        preference_outputs = [avatar_dropdown, voice_select, language_select, route_signal, preference_notice]
+
+        def _settings_updates(settings):
+            return (gr.update(value=settings['avatar']),
+                    gr.update(choices=personal_settings.voice_choices(settings['avatar'], settings['language']), value=settings['voice']),
+                    gr.update(choices=personal_settings.language_choices(settings['avatar']), value=settings['language']),
+                    settings['route'], '')
+
+        def _restore_saved_preferences(user):
+            try:
+                settings = personal_settings.preferences(user) if user else personal_settings.default_preferences()
+                return _settings_updates(settings)
+            except (PermissionError, ValueError, TypeError) as exc:
+                # Do not replace a saved voice when administrators have removed its configuration.
+                settings = personal_settings.default_preferences()
+                result = list(_settings_updates(settings))
+                result[1] = gr.update(choices=personal_settings.voice_choices(settings['avatar'], settings['language']), value=None)
+                result[4] = '保存的偏好暂不可用：' + str(exc) + ' 请到个人中心重新选择。'
+                return tuple(result)
+
+        def _save_personal_preferences(user, avatar, language, voice, route):
+            try:
+                settings = personal_settings.save_preferences(user, avatar, language, voice, route)
+                return ('✅ 偏好已保存并应用，下一次讲解生效；再次登录会恢复。',) + _settings_updates(settings)
+            except (PermissionError, ValueError) as exc:
+                return (str(exc),) + tuple(gr.update() for _ in preference_outputs)
+
+        center.save_preferences.click(_save_personal_preferences, center.preference_inputs,
+                                      [center.pref_message] + preference_outputs, show_progress='hidden')
+        def _save_personal_profile(user, nickname, image, reset):
+            result = update_profile(user, nickname, image, reset)
+            if result[0].startswith('✅'):
+                account = current_account(user)
+                name = personal_settings.mask_contact(account.get('nickname') or account['username'])
+                return result + (f"欢迎，{_html.escape(name)}（{role_label(account['role'])}）",)
+            return result + (gr.update(),)
+        center.save_profile.click(_save_personal_profile, center.profile_inputs,
+                                  center.profile_outputs + [personal_entry, user_info], show_progress='hidden')
+
+        def _personal_entry(user):
+            try:
+                return personal_settings.entry_html(user)
+            except PermissionError:
+                return ''
+        user_state.change(_personal_entry, [user_state], personal_entry, show_progress='hidden')
+
+        def _personal_work_entry(user):
+            try:
+                require_section(user, 'work')
+                return gr.update(visible=False), gr.update(visible=True, selected='work-feedback'), _route_hider_js(True)
+            except PermissionError as exc:
+                gr.Warning(str(exc))
+                return gr.update(), gr.update(), gr.update()
+        center.work_button.click(_personal_work_entry, [user_state], [personal_page, tabs, route_hider], show_progress='hidden')
 
         submit_btn.click(
             fn=_submit,
@@ -7251,18 +7504,44 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     register_phone, register_email, register_confirm],
             outputs=SUBMIT_OUTPUTS
         ).then(_refresh_popular, [user_state], popular_buttons, show_progress="hidden").then(
-            _reset_frontend_panels, outputs=frontend_panel_outputs, show_progress="hidden")
+            _reset_frontend_panels, outputs=frontend_panel_outputs, show_progress="hidden").then(
+            _restore_saved_preferences, [user_state], preference_outputs, show_progress='hidden')
         logout_btn.click(
             fn=handle_logout,
             inputs=[],
-            outputs=SESSION_OUTPUTS
-        ).then(_reset_frontend_panels, outputs=frontend_panel_outputs, show_progress="hidden")
+            outputs=SESSION_OUTPUTS + [login_username, login_password]
+        ).then(_reset_frontend_panels, outputs=frontend_panel_outputs, show_progress="hidden").then(
+            _restore_saved_preferences, [user_state], preference_outputs, show_progress='hidden')
 
-        # 修改密码 — 显示表单
+        def _open_personal_home(user):
+            try:
+                content = home_html(user)
+            except PermissionError as exc:
+                gr.Warning(str(exc))
+                return tuple(gr.update() for _ in range(9))
+            return gr.update(visible=True), gr.update(visible=False), content, gr.update(visible=False), '', '', '', '', _route_hider_js(True)
+
+        personal_home_btn.click(_open_personal_home, [user_state],
+                                [personal_page, tabs, personal_content, change_pwd_row,
+                                 pwd_old, pwd_new, pwd_confirm, pwd_msg, route_hider], show_progress='hidden').then(
+            center.load, [user_state, avatar_dropdown, voice_select, language_select, route_signal],
+            center.load_outputs, show_progress='hidden')
+
+        def _close_personal_home():
+            return gr.update(visible=False), gr.update(visible=True), gr.update(visible=False), '', '', '', ''
+
+        personal_back_btn.click(_close_personal_home,
+                                outputs=[personal_page, tabs, change_pwd_row, pwd_old, pwd_new, pwd_confirm, pwd_msg],
+                                show_progress='hidden')
+        user_state.change(lambda: ('', gr.update(visible=False), '', '', '', ''),
+                          outputs=[personal_content, change_pwd_row, pwd_old, pwd_new, pwd_confirm, pwd_msg],
+                          show_progress='hidden')
+
+        # 修改密码 — 表单位于个人主页，展开时保持主页。
         def _show_change_pwd():
             return (gr.update(visible=True),   # change_pwd_row
-                    gr.update(visible=False),   # tabs
-                    "", "", "", "", "")          # 清空输入和消息
+                    gr.update(),              # tabs
+                    "", "", "", "")          # 清空输入和消息
 
         change_pwd_btn.click(
             fn=_show_change_pwd,
@@ -7273,7 +7552,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
         # 修改密码 — 取消
         def _cancel_change_pwd():
             return (gr.update(visible=False),   # change_pwd_row
-                    gr.update(visible=True),     # tabs
+                    gr.update(),                # tabs
                     "", "", "", "")              # 清空
 
         pwd_cancel_btn.click(
@@ -7284,15 +7563,17 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
 
         # 修改密码 — 提交
         def _submit_change_pwd(user, old_pwd, new_pwd, confirm_pwd):
-            if not user:
-                return (gr.update(visible=False), gr.update(visible=True),
-                        "", "", "", "请先登录")
+            try:
+                from src.utils.user_auth import current_account
+                account = current_account(user)
+            except PermissionError as exc:
+                return (gr.update(), gr.update(), "", "", "", str(exc))
             if new_pwd != confirm_pwd:
                 return (gr.update(), gr.update(),
                         gr.update(), gr.update(), gr.update(), "两次输入的新密码不一致")
-            ok, msg = change_password(user['username'], old_pwd, new_pwd)
+            ok, msg = change_password(account['username'], old_pwd, new_pwd)
             if ok:
-                return (gr.update(visible=False), gr.update(visible=True),
+                return (gr.update(visible=True), gr.update(),
                         "", "", "", f"✅ {msg}")
             else:
                 return (gr.update(), gr.update(),

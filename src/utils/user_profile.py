@@ -140,6 +140,9 @@ def record_question(username, user_message):
     """
     if not username:
         return None
+    from src.utils.data_store import is_greeting_only
+    if is_greeting_only(user_message):
+        return get_profile(username)
 
     profiles = _load_all()
     profile = profiles.get(username) or _empty_profile(username)

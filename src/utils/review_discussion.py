@@ -19,9 +19,7 @@ def spot_summary_html(spot):
     spot 为空（下拉被清空）返回空串；另外两种情况一律返回可渲染的串，**绝不抛** ——
     它在页面正中间，抛出去的表现是整个子页签白掉。
 
-    两路来源必须在文案里分开写：公开评论是游客明确点评这个景点的，聊天评分只是
-    「那一轮数字人配图命中过这个景点」（见 data_store.get_spot_feedback_summary），
-    混成一个数会让人误读成「N 个人点评过这里」。
+    评分仅来自独立景点评论区；数字人页面的使用建议不参与公开统计。
     """
     data = get_spot_feedback_summary(spot)
     if not data:
@@ -44,20 +42,18 @@ def spot_summary_html(spot):
             f"<span class='spot-summary-avg'>{data['avg']:.1f}</span>"
             f"<span class='spot-summary-stars'>{'★' * stars}{'☆' * (5 - stars)}</span>"
             f"<span class='spot-summary-total'>共 {total} 条评价 · "
-            f"公开评论 {data['review_count']} 条 · 聊天评分 {data['rating_count']} 条</span></div>"
+            f"均来自本景点评论区</span></div>"
             f"<div class='spot-summary-bars'>{rows}</div></div>")
 
 
 def build_feedback_panel(user_state, page_size=12, spot_input=None):
     """游客反馈面板。
 
-    spot_input 传一个 gr.Dropdown 就是「景点评论」版：它的当前值作为每个事件的
-    **最后一件输入**喂给取数，切景点就换一池数据。传 None 就是原来的「全站」版，
-    各处 spot 默认值 '' 让整条链路退化成不过滤，调用点一字不用改。
+    spot_input 为景点下拉框时按所选景点取数，未传则只展示景区评价。
     """
     page_state = gr.State({'page': 1})
     records = gr.State([])
-    refresh = gr.Button('刷新反馈', size='sm')
+    refresh = gr.Button('刷新评论', size='sm')
     gr.Markdown('点击评论查看讨论；再次点击已选的赞或踩可取消。')
     card_outputs, cards = [], []
     for _ in range(page_size):
@@ -92,7 +88,7 @@ def build_feedback_panel(user_state, page_size=12, spot_input=None):
         pages = max(1, (total + page_size - 1) // page_size)
         page = max(1, min((state or {}).get('page', 1), pages))
         items = all_items[(page - 1) * page_size:page * page_size]
-        return items, f'共 {total} 条反馈' if total else '暂无反馈', f'第 {page if total else 0}/{pages if total else 0} 页', {'page': page}
+        return items, f'共 {total} 条评论' if total else '暂无评论', f'第 {page if total else 0}/{pages if total else 0} 页', {'page': page}
 
     def first_page(spot=''):
         # 这个默认值不能省：本函数被当成 0 元函数用在 app_sadtalker 的
@@ -118,7 +114,7 @@ def build_feedback_panel(user_state, page_size=12, spot_input=None):
             f = items[i] if i < len(items or []) else None
             votes = f.get('votes', {}) if f else {}
             choice = votes.get(username)
-            title = (f"{masked_name(f.get('username'))} · {f['timestamp']} · {'★' * f['rating']}\n"
+            title = (f"{'【演示评论】' if f.get('is_demo') else ''}{masked_name(f.get('username'))} · {f['timestamp']} · {'★' * f['rating']}\n"
                      f"{f.get('comment') or '（未填写评论）'}\n💬 {len(f.get('replies', []))} 条回复 · 点击查看") if f else ''
             result.extend([gr.update(visible=bool(f)), f['id'] if f else '', gr.update(value=title),
                            gr.update(value="👍", variant='primary' if choice == 'up' else 'secondary'),
@@ -142,8 +138,10 @@ def build_feedback_panel(user_state, page_size=12, spot_input=None):
 
     def vote(fid, user, state, direction, spot=''):
         try:
-            vote_feedback(fid, (user or {}).get('username', ''), direction)
-        except ValueError as exc:
+            from src.utils.user_auth import current_account
+            account = current_account(user)
+            vote_feedback(fid, account['username'], direction)
+        except (ValueError, PermissionError) as exc:
             data = list(query(state, spot or ''))
             data[1] = str(exc)
             return tuple(data)
@@ -165,8 +163,10 @@ def build_feedback_panel(user_state, page_size=12, spot_input=None):
 
     def submit(fid, user, text, state, spot=''):
         try:
-            f = reply_feedback(fid, (user or {}).get('username', ''), text)
-        except ValueError as exc:
+            from src.utils.user_auth import current_account
+            account = current_account(user)
+            f = reply_feedback(fid, account['username'], text)
+        except (ValueError, PermissionError) as exc:
             return (gr.update(), gr.update(), str(exc), *query(state, spot or ''))
         return (detail_html(f), '', '回复已发布', *query(state, spot or ''))
 

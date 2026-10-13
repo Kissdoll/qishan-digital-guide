@@ -44,7 +44,7 @@ class VisitHistoryTests(unittest.TestCase):
     def test_history_pagination_isolation_search_and_escape(self):
         rows=[dict(id=str(i),username='alice',timestamp=f'2026-09-{i+1:02d}',user_message=f'路线 {i}',assistant_reply='<script>unsafe</script>') for i in range(23)]
         rows.append(dict(id='private',username='bob',timestamp='2026-09-29',user_message='private',assistant_reply='secret'))
-        with patch.object(history,'_load_json',return_value=rows):
+        with patch.object(history,'_load_json',return_value=rows), patch.object(history,'current_account', return_value={'username':'alice','id':'alice-id'}):
             user={'username':'alice','role':'admin'}
             self.assertEqual(len(history.page(user)[0]),10)
             choices,index,label=history.page(user,index=100)
