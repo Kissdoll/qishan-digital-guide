@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>灵山胜境 · 实时数字人</title>
+<title>旗山万佛寺 · 实时数字人</title>
 <style>
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
-    overflow: hidden; background: #0e1a24;
+    overflow: hidden; background: #25285e;
     font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   }
   #stage { position: absolute; inset: 0; }
@@ -16,7 +16,7 @@
   #stage::before {
     content: ''; position: absolute; inset: 0; pointer-events: none;
     background: radial-gradient(ellipse 60% 55% at 50% 42%,
-                rgba(214, 178, 106, .16), rgba(14, 26, 36, 0) 70%);
+                rgba(157, 142, 247, .28), rgba(37, 40, 94, 0) 70%);
   }
 
   /* 加载 / 报错 / 提示，全部走这一个浮层 */
@@ -35,6 +35,20 @@
     word-break: break-all;
   }
   #overlay .hint { font-size: 12px; color: #7b93a3; max-width: 520px; }
+
+  /* 顶部名牌：数字人的名字。文案由下面的 CHAR_NAME 常量给。
+     放在顶部居中 —— 左上角是 #localbar、右下角是 #status，都不冲突。
+     单独双击打开和嵌进 Gradio 两种情况下都显示。 */
+  #nameplate {
+    position: absolute; left: 50%; top: 10px; transform: translateX(-50%);
+    z-index: 5; user-select: none; pointer-events: none;
+    padding: 4px 14px; border-radius: 14px;
+    background: rgba(14, 26, 36, .55); backdrop-filter: blur(4px);
+    color: #e8f2f8; font-size: 13px; letter-spacing: 1px; font-weight: 600;
+    white-space: nowrap;
+  }
+  /* 名字还没注入时不要留一个空胶囊 */
+  #nameplate:empty { display: none; }
 
   /* 右下角状态点：口型是否真的在工作，一眼可见 */
   #status {
@@ -71,6 +85,8 @@
 
 <div id="stage"></div>
 
+<div id="nameplate"></div>
+
 <div id="status"><span id="dot"></span><span id="statustext">待机</span></div>
 
 <button id="unlock">🔈 点此启用口型</button>
@@ -87,7 +103,7 @@
 
 <script>
 /* ===========================================================================
-   灵山胜境 · Live2D 实时数字人
+   旗山万佛寺 · Live2D 实时数字人
    ===========================================================================
 
    这个文件和 scenic_map.html 是一套设计：自包含、离线可用、既能单独双击打开
@@ -145,6 +161,12 @@ const CONFIG = {
 
   STATUS_DOT: true,    // 右下角那个绿点。调试口型时很有用，交付时可关
 };
+
+/* 数字人的名字，显示在顶部名牌上。**换自制模型 / 换人设时改这一行。**
+   刻意放在 CONFIG 外面：CONFIG 是渲染参数（缩放、增益、插值），这个是身份。
+   注意它必须与 app_sadtalker.py 里的 _LIVE2D_CHOICE 前缀一致，游客在
+   「选择形象」下拉框里看到的就是这个名字。 */
+const CHAR_NAME = '导游小灵';
 
 /* ---------------------------------------------------------------------------
    环境判定
@@ -578,19 +600,79 @@ async function getBuffer(url) {
 }
 
 /* ---------------------------------------------------------------------------
-   嵌进 Gradio 时：盯父页面的 #guide-audio
+   嵌进 Gradio 时：拿到父页面那个 <audio>
 
-   为什么盯 DOM 而不是让后端把 URL 传进来：后端往前端传数据的每一种做法，都要
-   动 CHAT_OUTPUTS / SESSION_OUTPUTS 那几个输出元组，而它们现在分别是 8 元和 14
-   元，三处必须严格同步 —— 为传一个 URL 去碰它们，风险和收益完全不成比例。
-   读 DOM 只用到一个约定：answer_audio 上有 elem_id="guide-audio"。
+   ⚠️ 2026-09-18 实测纠正过一次，这里原先的写法是错的，别改回去。
 
-   Gradio 重绘组件时会**换掉** <audio> 元素本身，所以观察的是容器的子树而不是
-   单个元素；每次拿到新元素都要重新绑定播放事件。
+   原写法是 getElementById('guide-audio').querySelector('audio')，它**永远返回
+   null**，因为 Gradio 4.44.1 的音频组件压根不往 DOM 里放 <audio>：
+
+     查 gradio 包里的 StaticAudio-*.js —— wavesurfer 的 MediaElement backend
+     构造函数是 `this.media = document.createElement("audio")`，创建后**不
+     append**，是个游离元素。只有 `e.backend === "WebAudio"` 时才换成 WebAudio
+     backend，而默认选项 Ui 里没有 backend 字段、整个 bundle 也从没传过它，
+     所以实际走的一定是游离元素这条路。
+
+   后果：document.querySelectorAll('audio').length 恒为 0，容器里只剩播放按钮的
+   svg、时间轴 time、一堆 div。但**声音照放**（media element 直接输出，不经过
+   Web Audio），于是现象是「听得见声音、Console 干净、右下角一直待机」—— 绑不到
+   元素就绑不上 play 事件，onPlay 从未被触发。
+
+   拿它的唯一入口是 HTMLMediaElement.prototype.play：那个元素一定会调它，而同源
+   父页面的原型从 iframe 里可以直接改。包一层，从 this 拿到元素本体。
+
+   顺带一个必须记住的坑：wavesurfer 用的是 `media.src = url` 这个 **property**，
+   不是 setAttribute —— 所以 el.getAttribute('src') 是 null，得读 currentSrc/src。
+
+   为什么绕这一大圈、不让后端把 URL 传进来：后端往前端传数据的每一种做法都要动
+   CHAT_OUTPUTS / SESSION_OUTPUTS 那几个输出元组，而它们现在分别是 8 元和 14 元，
+   三处必须严格同步 —— 为传一个 URL 去碰它们，风险和收益完全不成比例。
    --------------------------------------------------------------------------- */
 
 let boundAudioEl = null;
 
+/* hook 父页面那个 <audio>。它是游离的（不进 DOM），只有下面这些原型方法能被同源
+   iframe 摸到。挂两个，缺一不可：
+
+     load() —— 主路径。wavesurfer 每次换音频都是 `media.src = url` 紧跟
+               `media.load()`，而 load() 一定发生在播放之前，所以连 autoplay
+               （浏览器内部直接播，**不经过 JS 层的 play()**）也覆盖得到；
+     play() —— 兜底。用户手点播放按钮时走这条。
+
+   只挂 play() 会漏掉 autoplay 那一半 —— 而 Gradio 的 answer_audio 正是
+   autoplay=True，漏的就是主场景。 */
+function hookParentMediaPlayback() {
+  try {
+    // 连 window.parent 都要放在 try 里：跨源嵌套时读它自己就会抛。虽然本站是
+    // 同源 srcdoc，但真抛了的话，下面的包装全都装不上、watchParentAudio 里
+    // 后续的轮询也一并停摆 —— 代价太大，不值当省这一层。
+    if (!IN_SRCDOC || window.parent === window) return false;
+    const HME = window.parent.HTMLMediaElement;
+    if (!HME || !HME.prototype) return false;
+    if (HME.prototype.__l2dPlayHooked) return true;   // 已经挂过，幂等
+    HME.prototype.__l2dPlayHooked = true;
+
+    const wrap = (name) => {
+      const orig = HME.prototype[name];
+      if (typeof orig !== 'function') return;
+      HME.prototype[name] = function (...args) {
+        // 这个 try 必须包住，但**绝不能吞掉原调用**：wrapper 里抛异常会让整个页面
+        // 彻底放不出声音，那比嘴不动严重得多。
+        try { bindParentAudio(this); } catch (e) { /* 交给下面的原生调用 */ }
+        return orig.apply(this, args);
+      };
+    };
+    wrap('load');
+    wrap('play');
+    return true;
+  } catch (e) {
+    return false;   // 跨文档被拒（同源理论上不会）—— 退回下面的 DOM 轮询
+  }
+}
+
+/* 兜底。万一将来 Gradio 换了实现、<audio> 真的进了 DOM，这条照样拿得到；与 hook
+   并存，谁先拿到算谁 —— bindParentAudio 里有 el === boundAudioEl 去重。
+   （独立双击打开本页时 IN_SRCDOC 为 false，直接返回 null。） */
 function findParentAudio() {
   if (!IN_SRCDOC) return null;
   try {
@@ -609,8 +691,15 @@ function bindParentAudio(el) {
   let gen = 0;
 
   const onPlay = async () => {
-    const url = el.getAttribute('src');
-    if (!url) return;
+    // 读的顺序不能反：wavesurfer 设的是 `media.src = url` 这个 property，
+    // 所以 getAttribute('src') 是 null。之前只读 attribute，元素就算拿到了
+    // 也会在这里**静默** return（连 warn 都不打），表现和没绑上完全一样。
+    const url = el.currentSrc || el.src || el.getAttribute('src');
+    if (!url) {
+      setStatus('音频地址取不到', false);
+      console.warn('[Live2D] <audio> 上读不到 src:', el);
+      return;
+    }
     const my = ++gen;
     if (!await unlockAudio()) return;
     try {
@@ -638,6 +727,11 @@ function bindParentAudio(el) {
 // 观察整个 body 的子树 + src 属性变化：Gradio 换元素、换 src 两种都能覆盖
 function watchParentAudio() {
   if (!IN_SRCDOC) { $('localbar').classList.remove('hidden'); return; }
+
+  // 主路径：hook 父页面的 play()，从里面拿到那个游离的 <audio>
+  if (!hookParentMediaPlayback()) {
+    console.warn('[Live2D] 没能挂上父页面的 play() 钩子，只能退回 DOM 查询（多半拿不到元素）');
+  }
 
   const tick = () => {
     const el = findParentAudio();
@@ -709,6 +803,12 @@ async function loadModel(name) {
    --------------------------------------------------------------------------- */
 
 async function boot() {
+  // 名牌先写上：它和模型加载成败无关，是「这个人是谁」。
+  // 用 textContent 而不是 innerHTML —— 名字里将来带 & 或 < 也不会被当成标签。
+  // 放在最前面还有一层用意：模型万一加载失败，游客至少还看到名牌，
+  // 而不是对着一个没有任何标注的报错框。
+  $('nameplate').textContent = CHAR_NAME;
+
   try {
     await loadLibs();
   } catch (e) {
