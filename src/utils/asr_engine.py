@@ -12,7 +12,17 @@ from typing import Optional
 
 
 # ---------- DashScope ASR 配置 ----------
-ASR_MODEL = "paraformer-realtime-v2"  # Recognition API 用实时模型，非 Transcription 的文件模型
+# Recognition API 用实时模型，非 Transcription 的文件模型。
+#
+# ⚠️ 2026-09-26 换千问模型那一轮**刻意没动它**，两个理由：
+#   1. 它不在公告 #118177 的下线清单里（10-10 那批是 qwen-turbo / qwen-vl-max /
+#      qwen-vl-plus 等 10 个），本次不受影响；
+#   2. 升级它不是改个字符串 —— 新一代 ASR（qwen3-asr-flash-realtime）在 SDK 里是
+#      OmniRealtimeConversation 的会话子配置，不是 Recognition 的模型；换过去要把
+#      transcribe(audio_path) -> str 整个重写成双向流式。那是独立工时块。
+# 另注：Recognition 不校验模型名（只校验非 None），所以填错了本地不报错，服务端拒掉
+# 后本模块下面会 print 一句然后 return '' —— 表现为「没听清」，查起来会绕很远。
+ASR_MODEL = "paraformer-realtime-v2"
 
 
 def _get_dashscope_key():

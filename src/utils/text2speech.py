@@ -1,29 +1,16 @@
-import os
-import sys
-# 必须在 import pydub 前设置 PATH，让 pydub 找到 imageio-ffmpeg
-try:
-    import imageio_ffmpeg
-    _FF = imageio_ffmpeg.get_ffmpeg_exe()
-    _FF_DIR = os.path.dirname(_FF)
-    os.environ['PATH'] = _FF_DIR + ';' + os.environ.get('PATH', '')
-except Exception:
-    pass
-
+"""严格使用所选 Edge 在线音色；不切换本地引擎或其它音色。"""
 import asyncio
-import edge_tts
-from pydub import AudioSegment
-import warnings
-import logging
-
-# 抑制 Windows Proactor 事件循环的无害关闭警告
-logging.getLogger('asyncio').setLevel(logging.CRITICAL)
-if sys.platform == 'win32':
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import wave
 
 
-class TTSTalker():
-    def __init__(self) -> None:
-        # 音色名 → 中文显示名
+class TTSTalker:
+    def __init__(self):
         self.voice_labels = {
             'zh-CN-XiaoxiaoNeural': '晓晓（女声）',
             'zh-CN-YunxiNeural': '云希（男声）',
@@ -32,84 +19,72 @@ class TTSTalker():
             'zh-HK-HiuMaanNeural': '晓曼（粤语女声）',
             'zh-TW-HsiaoChenNeural': '小辰（台湾女声）',
         }
-        # 前端下拉用
         self.voices = self.voice_labels
         self.default_voice = 'zh-CN-XiaoxiaoNeural'
 
     def _run_async(self, coro):
-        """Windows 兼容的异步执行，避免 Proactor 事件循环的 shutdown 异常"""
-        if sys.platform == 'win32':
-            # 使用 SelectorEventLoop（不是 Proactor）避免 socket shutdown 报错
-            loop = asyncio.SelectorEventLoop()
-            asyncio.set_event_loop(loop)
-        else:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+        loop = asyncio.SelectorEventLoop() if sys.platform == 'win32' else asyncio.new_event_loop()
         try:
+            asyncio.set_event_loop(loop)
             return loop.run_until_complete(coro)
         finally:
-            try:
-                loop.run_until_complete(loop.shutdown_asyncgens())
-            except Exception:
-                pass
-            try:
-                loop.close()
-            except Exception:
-                pass
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            asyncio.set_event_loop(None)
+            loop.close()
 
     async def _text_to_speech_async(self, text, output_file, voice=None):
-        if voice is None:
-            voice = self.default_voice
-        communicate = edge_tts.Communicate(text, voice)
-        await communicate.save(output_file)
-        return output_file
+        from src.utils.edge_tts_compat import configure_edge_tts
+        edge_tts = configure_edge_tts()
+        communicate = edge_tts.Communicate(text, voice or self.default_voice,
+                                           connect_timeout=10, receive_timeout=30)
+        # 长讲解允许完整生成；不把上次用于快速降级的 12 秒上限带过来。
+        timeout = min(180, max(45, len(text) * 0.15 + 15))
+        await asyncio.wait_for(communicate.save(output_file), timeout=timeout)
+
+    @staticmethod
+    def _validate_wav(path):
+        with wave.open(str(path), 'rb') as audio:
+            if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 16000):
+                raise RuntimeError('语音输出格式必须为 16kHz 单声道 PCM。')
+            if audio.getnframes() == 0 or not any(audio.readframes(audio.getnframes())):
+                raise RuntimeError('语音服务返回了空音频。')
 
     def test(self, text, voice='zh-CN-XiaoxiaoNeural', output_file='tmp.wav'):
-        output_dir = os.path.dirname(os.path.abspath(output_file))
-        if output_dir and not os.path.exists(output_dir):
-            os.makedirs(output_dir, exist_ok=True)
-
-        temp_mp3 = os.path.join(output_dir, f"temp_{os.path.basename(output_file)}.mp3")
-
-        # 使用自定义事件循环（避免 Windows Proactor socket shutdown 异常）
-        for attempt in range(3):
+        text = (text or '').strip()
+        if not text:
+            raise ValueError('没有可朗读的文字。')
+        voice = voice or self.default_voice
+        output = Path(output_file).resolve()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='guide-tts-', dir=str(output.parent)) as work:
+            mp3 = Path(work) / 'speech.mp3'
+            wav = Path(work) / 'speech.wav'
+            for attempt in range(3):
+                try:
+                    # 每次新建 Communicate，save 会从头覆盖，避免重试拼接残缺音频。
+                    self._run_async(self._text_to_speech_async(text, str(mp3), voice))
+                    break
+                except Exception as exc:
+                    status = getattr(exc, 'status', None)
+                    print(f'[TTS] 在线音色 {voice} 尝试 {attempt + 1}/3 失败: '
+                          f'{type(exc).__name__}, status={status or "-"}')
+                    if status in (400, 401, 403, 404):
+                        raise RuntimeError(
+                            f'所选音色 {voice} 的在线服务拒绝请求（HTTP {status}），未切换音色。'
+                        ) from exc
+                    if attempt == 2:
+                        raise RuntimeError(f'所选音色 {voice} 暂时无法生成，请稍后重试；未切换音色。') from exc
+                    time.sleep(2 ** attempt)
             try:
-                self._run_async(self._text_to_speech_async(text, temp_mp3, voice))
-                print(f'[TTS] 生成完成: {temp_mp3}')
-                break
-            except Exception as e:
-                print(f'[TTS] 尝试 {attempt+1}/3 失败: {e}')
-                if attempt == 2:
-                    print('[TTS] 所有尝试失败，使用静音替代')
-                    silence = AudioSegment.silent(duration=max(len(text) * 80, 500))
-                    silence.export(temp_mp3, format='mp3')
-
-        # MP3 → WAV（用 ffmpeg 直接转换，不依赖 pydub）
-        try:
-            import subprocess
-            import imageio_ffmpeg
-            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-            subprocess.run([ffmpeg, '-y', '-hide_banner', '-loglevel', 'error',
-                           '-i', temp_mp3, '-ar', '16000', '-ac', '1', output_file],
-                          check=True, capture_output=True, timeout=30)
-            print(f'[TTS] 转换完成: {output_file}')
-        except Exception as e:
-            print(f'[TTS] 转换失败: {e}，使用静音')
-            try:
-                silence = AudioSegment.silent(duration=max(len(text) * 50, 1000))
-                silence = silence.set_frame_rate(16000).set_channels(1)
-                silence.export(output_file, format="wav")
-            except Exception:
-                # pydub 也失败时，用 ffmpeg 生成静音
-                subprocess.run([ffmpeg, '-y', '-f', 'lavfi', '-i',
-                               f'anoisesrc=d={max(len(text)*0.05, 0.5)}:c=pink',
-                               '-ar', '16000', '-ac', '1', '-sample_fmt', 's16',
-                               output_file], capture_output=True, timeout=15)
-
-        if os.path.exists(temp_mp3):
-            try:
-                os.remove(temp_mp3)
-            except Exception:
-                pass
-
-        return os.path.abspath(output_file)
+                import imageio_ffmpeg
+                subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-y', '-hide_banner',
+                                '-loglevel', 'error', '-i', str(mp3), '-ar', '16000',
+                                '-ac', '1', '-c:a', 'pcm_s16le', str(wav)],
+                               capture_output=True, check=True, timeout=30,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                self._validate_wav(wav)
+            except Exception as exc:
+                raise RuntimeError('在线语音已返回，但音频转换或完整性校验失败；未播放残缺音频。') from exc
+            os.replace(wav, output)
+        print(f'[TTS] 在线原音色生成完成: {voice}')
+        return str(output)

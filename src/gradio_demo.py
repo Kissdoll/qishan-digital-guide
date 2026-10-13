@@ -1,5 +1,5 @@
 import torch, uuid
-import os, sys, shutil
+import os, sys, shutil, hashlib
 from src.utils.preprocess import CropAndExtract
 from src.test_audio2coeff import Audio2Coeff  
 from src.facerender.animate import AnimateFromCoeff
@@ -11,6 +11,26 @@ from src.utils.init_path import init_path
 from pydub import AudioSegment
 
 
+def _image_content_key(path, chunk=1 << 20):
+    """按图像的**内容**算缓存键，供预处理缓存使用。
+
+    不能用路径：调用方每次传进来的形象图路径都不同（app 侧会先把它复制成
+    %TEMP%\\sadtalker_chat_img_<uuid>.png），test() 自己还会把图 move 进带
+    uuid 的 save_dir。按路径做键的结果就是缓存永远不命中 —— 这正是这个缓存
+    一直是死代码的原因。
+    也不能用 mtime：shutil.copy2 会保留 mtime，同名换脸时不会失效。
+    """
+    try:
+        h = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for block in iter(lambda: f.read(chunk), b''):
+                h.update(block)
+        return h.hexdigest()[:16]
+    except OSError:
+        # 读不到文件就退回路径做键：缓存退化成不命中，只是白算一次，不影响正确性。
+        return 'path_' + hashlib.sha256(os.path.abspath(path).encode('utf-8')).hexdigest()[:16]
+
+
 def mp3_to_wav(mp3_filename,wav_filename,frame_rate):
     mp3_file = AudioSegment.from_file(file=mp3_filename)
     mp3_file.set_frame_rate(frame_rate).export(wav_filename,format="wav")
@@ -19,7 +39,7 @@ def mp3_to_wav(mp3_filename,wav_filename,frame_rate):
 class SadTalker():
 
     def __init__(self, checkpoint_path='checkpoints', config_path='src/config',
-                 lazy_load=False, preload=False):
+                 lazy_load=False, preload=False, size=256):
 
         # 自动检测 GPU 是否真正可用（conv2d 测试）
         device = "cpu"
@@ -45,28 +65,54 @@ class SadTalker():
         self.animate_from_coeff = None
         self._sadtalker_paths = None
 
+        # 当前这三套权重是按哪个 (size, preprocess) 建的。**必须记这个**，
+        # 不能靠 `is None` 判断要不要重新加载 —— 见 _ensure_models_loaded。
+        self._loaded = None
+
         # 预处理缓存：{image_path: (first_coeff_path, crop_pic_path, crop_info)}
         self._preprocess_cache = {}
 
         if preload:
-            print('[SadTalker] 启动时预加载模型...')
+            print(f'[SadTalker] 启动时预加载模型（size={size}）...')
             self._sadtalker_paths = init_path(self.checkpoint_path, self.config_path,
-                                               256, False, 'crop')
+                                               size, False, 'crop')
             self.audio_to_coeff = Audio2Coeff(self._sadtalker_paths, self.device)
             self.preprocess_model = CropAndExtract(self._sadtalker_paths, self.device)
             self.animate_from_coeff = AnimateFromCoeff(self._sadtalker_paths, self.device)
-            print('[SadTalker] 模型预加载完成')
+            self._loaded = (size, 'crop')
+            print(f'[SadTalker] 模型预加载完成  '
+                  f'checkpoint={os.path.basename(self._sadtalker_paths["checkpoint"])}')
 
     def _ensure_models_loaded(self, size=256, preprocess='crop'):
-        """确保模型已加载（如已预加载则复用）。"""
+        """确保**当前 size/preprocess** 对应的权重已加载，不一致就换掉。
+
+        这里**不能**写成「三个模型只在 `is None` 时构造」。那样一来，启动时按 256
+        预加载过之后，再传 size=512 会被静默忽略：权重还是 256 的，只是最后把输出
+        `cv2.resize` 到 512 —— 又糊又慢，而且不报任何错。改 PRESET['size'] 却没
+        生效，踩的就是这个坑。所以要显式记住 `_loaded` 并按它比对。
+
+        换 size 是真的换一整套权重，旧的必须显式释放：8G 卡上两套并存会直接顶到
+        显存上限（512 单独跑峰值已 3.38G）。
+        """
+        want = (size, preprocess)
+        if self._loaded == want and self.audio_to_coeff is not None:
+            return
+        if self.audio_to_coeff is not None:
+            print(f'[SadTalker] 分辨率/预处理 {self._loaded} → {want}，重新加载模型')
+            del self.audio_to_coeff, self.preprocess_model, self.animate_from_coeff
+            self.audio_to_coeff = None
+            self.preprocess_model = None
+            self.animate_from_coeff = None
+            if self.device == 'cuda':
+                torch.cuda.empty_cache()
+
         paths = init_path(self.checkpoint_path, self.config_path, size, False, preprocess)
-        if self.audio_to_coeff is None:
-            self.audio_to_coeff = Audio2Coeff(paths, self.device)
-        if self.preprocess_model is None:
-            self.preprocess_model = CropAndExtract(paths, self.device)
-        if self.animate_from_coeff is None:
-            self.animate_from_coeff = AnimateFromCoeff(paths, self.device)
+        self.audio_to_coeff = Audio2Coeff(paths, self.device)
+        self.preprocess_model = CropAndExtract(paths, self.device)
+        self.animate_from_coeff = AnimateFromCoeff(paths, self.device)
         self._sadtalker_paths = paths
+        self._loaded = want
+        print(f'[SadTalker] 模型就绪  checkpoint={os.path.basename(paths["checkpoint"])}')
       
 
     def test(self, source_image, driven_audio, preprocess='crop',
@@ -123,12 +169,20 @@ class SadTalker():
         os.makedirs(save_dir, exist_ok=True)
 
         # --- 预处理（带缓存）---
-        cache_key = os.path.abspath(pic_path) if os.path.exists(pic_path) else str(pic_path)
+        # 键 = 图像内容 + preprocess + size。
+        #  - 用内容而不是路径：pic_path 落在 save_dir/input/ 下，而 save_dir 带本次
+        #    新生成的 uuid（见上面 time_tag），按路径做键永远命中不了。
+        #  - 必须带上 preprocess 和 size：同一张图在 256 与 512 下裁出的区域不同，
+        #    只按内容做键的话，改了分辨率会静默复用旧尺寸的裁切图。
+        cache_key = '%s_%s_%d' % (_image_content_key(pic_path), preprocess, size)
         if cache_key in self._preprocess_cache:
             print('[SadTalker] 使用缓存的预处理结果')
             first_coeff_path, crop_pic_path, crop_info = self._preprocess_cache[cache_key]
         else:
-            first_frame_dir = os.path.join(save_dir, 'first_frame_dir')
+            # 缓存产物必须落在**与本次调用无关**的目录里。留在 save_dir 下的话，
+            # 下次调用换了 uuid 就找不到这些文件，缓存等于白做。
+            first_frame_dir = os.path.join(os.path.abspath(result_dir),
+                                           '_preprocess', cache_key, 'first_frame_dir')
             os.makedirs(first_frame_dir, exist_ok=True)
             first_coeff_path, crop_pic_path, crop_info = self.preprocess_model.generate(
                 pic_path, first_frame_dir, preprocess, True, size)

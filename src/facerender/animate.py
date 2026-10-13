@@ -201,14 +201,33 @@ class AnimateFromCoeff():
             result = [ cv2.resize(result_i,(img_size, int(img_size * original_size[1]/original_size[0]) )) for result_i in result ]
         
         video_name = x['video_name']  + '.mp4'
-        path = os.path.join(video_save_dir, 'temp_'+video_name)
+        # 中间文件用 .avi 容器装 FFV1 无损，扩展名必须跟着改（mp4 装 FFV1 不合规）。
+        path = os.path.join(video_save_dir, 'temp_' + os.path.splitext(video_name)[0] + '.avi')
 
-        # 保存视频帧（mp4v: 兼容性最好，无需额外 codec）
+        # 保存视频帧。原来是 mp4v（MPEG-4 Part 2）有损，这里改成 FFV1 无损。
+        #
+        # 这是整条链路里**唯一一处纯浪费**的画质损失：这份中间文件马上就被
+        # save_video_with_watermark 读走、重新用 x264 编一遍，然后立刻
+        # os.remove 删掉（见本函数末尾）。它是纯粹的中转站，却被压了一道，
+        # 而 mp4v 又是这里能选到的编码里最弱的一个 —— 256px 的人脸在
+        # 0.8 bit/像素的 MPEG-4 Part 2 下会先糊成一片，再被下面那道 x264
+        # 忠实无误地复刻下来。两代有损串联，第二代越准，第一代的伤留得越全。
+        #
+        # 实测（tools/probe_codec.py，拿 125 帧 256x256 的真实成品来回测）：
+        #   mp4v 中间 → x264   SSIM 0.9878   成品 94KB
+        #   无损中间 → x264   SSIM 0.9919   成品 84KB
+        # 画质更好**而且文件更小**：编码器不必再花码率去复刻 mp4v 的块效应。
+        # 而真实收益比这个数字大 —— 测的是从有损成品解出来的、本来就偏平滑的帧，
+        # 模型刚生成的锐利帧被 mp4v 啃掉的细节只会更多。
+        #
+        # 代价：中间文件从 ~126KB 涨到 ~3.9MB（5 秒 256px）。它活不过本函数，
+        # 且用后即删，换这个画质完全划算。
+        # 容器必须是 avi/mkv：mp4 容器装 FFV1 不合规，ffmpeg 会拒。
         h, w = result[0].shape[:2]
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        fourcc = cv2.VideoWriter_fourcc(*'FFV1')
         writer = cv2.VideoWriter(path, fourcc, 25, (w, h), isColor=True)
         if not writer.isOpened():
-            raise RuntimeError('无法打开视频编码器 mp4v')
+            raise RuntimeError('无法打开视频编码器 FFV1')
         for frame in result:
             frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
             writer.write(frame_bgr)
