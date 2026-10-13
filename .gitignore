@@ -163,10 +163,10 @@ examples/results/*
 gfpgan/*
 checkpoints/*
 
-# 「灵山照片」原图（15 MB PNG，中文目录名）。已经转成 JPEG 放进 assets/spots/ 并由
-# assets/spots/* 正常跟踪，原图只是转换用的母本，没必要再进一次库。
-# 想留着原始素材就删掉这两行。
-灵山照片/
+# 上一座景区的照片母本目录（18 MB）已于 2026-09-20 随全部遗留资料一并删除，
+# 对应的 ignore 规则同时移除。若将来另有大体积原图目录（渲染母本、未压缩素材），
+# 照下面格式补一条，否则下次 git add 会把它整个吞进版本库。
+#   某目录名/
 
 assets/*
 # ↑ 上游规则，原本用来忽略 SadTalker 自带的演示素材。
@@ -175,7 +175,11 @@ assets/*
 !assets/scenic_map.html
 !assets/leaflet.js
 !assets/leaflet.css
-!assets/scenic_map.png
+# 导览图。2026-09-23 从上一座景区的手绘图换成本景区实地拍摄的导览图，
+# 扩展名同时由 .png 改成 .jpg（1280×1568 的 PNG 要 2MB 上下，JPEG 只有 210KB）。
+# 白名单是**按文件全名**放的，所以换名之后必须在这里同步 —— 少了这一条，
+# 新导览图会被 assets/* 静默忽略，本地看着一切正常，新克隆里却是空的。
+!assets/scenic_map.jpg
 # 景点照片。父目录 assets/spots 也被 assets/* 挡住了，所以目录本身要单独放开，
 # 否则 git 根本不会往里走 —— 加 !assets/spots/* 是不够的。
 !assets/spots/
@@ -230,3 +234,6 @@ ffmpeg.exe
 
 # Mac
 .DS_Store
+
+# 画质标定的临时产物（tools/compare_quality.py 的拼图）
+tools/_shots/

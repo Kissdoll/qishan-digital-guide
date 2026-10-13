@@ -5,7 +5,7 @@ set PYTHONIOENCODING=utf-8
 if not defined SADTALKER_PORT set SADTALKER_PORT=7861
 
 echo ================================================
-echo    Ling Shan Sheng Jing  -  AI Digital Guide
+echo    Qi Shan Wan Fo Si  -  AI Digital Guide
 echo    Port: %SADTALKER_PORT%
 echo ================================================
 echo.
