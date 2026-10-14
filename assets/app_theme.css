@@ -1,0 +1,248 @@
+/* Shared with the login screen: indigo, lavender, soft white cards. */
+body, .gradio-container.gradio-container {
+  background: #eef0fc !important;
+  background-image: radial-gradient(ellipse at 0 0, #dfddfa, transparent 60%),
+    radial-gradient(ellipse at 100% 0, #dce9fd, transparent 55%) !important;
+  font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+.gradio-container.gradio-container {
+  width: 100% !important;
+  max-width: 1600px !important;
+  padding: 20px 28px !important;
+  --body-text-color: #293451;
+  --body-text-color-subdued: #66718d;
+  --background-fill-primary: #fff;
+  --background-fill-secondary: #f4f5fd;
+  --block-background-fill: #fff;
+  --block-border-color: #e1e5f3;
+  --input-background-fill: #f8f9ff;
+  --input-border-color: #dbe0f1;
+  --input-text-color: #293451;
+  --block-label-text-color: #53617f;
+  --block-label-background-fill: #eef0fb;
+  --block-label-border-color: #e1e5f3;
+  --body-background-fill: #eef0fc;
+  --border-color-primary: #e1e5f3;
+  --border-color-accent: #c8ceeb;
+  --color-accent-soft: #e9e9fc;
+  --block-title-text-color: #293451;
+  --button-primary-background-fill: linear-gradient(110deg, #8a70e7, #536fed);
+  --button-primary-background-fill-hover: linear-gradient(110deg, #795ed7, #4260db);
+  --button-primary-text-color: #fff;
+  --button-primary-border-color: #6f70e5;
+  --button-secondary-background-fill: #f0f2fd;
+  --button-secondary-text-color: #5265aa;
+  --button-secondary-border-color: #dce1f4;
+}
+#app-header {
+  position: relative;
+  padding: 28px 30px !important;
+  border: 1px solid #ffffff25 !important;
+  border-radius: 24px !important;
+  background: #25285e url('/file=assets/login/bg.jpg') center / cover !important;
+  box-shadow: 0 12px 32px #34397520;
+  gap: 16px !important;
+}
+#app-header::before { display: none !important; }
+#app-header:not(.hide) {
+  display: grid !important;
+  /* ⚠️ 列数必须**跟着孩子数**走：标题 / 「欢迎，xxx」/ 游览偏好 / 修改密码 / 退出登录
+     = 5 个。2026-09-29 补上最后一列 —— 原先只有 4 列的写法在加了「欢迎」那一格之后
+     就少一列，第 5 个孩子（退出登录）被挤到第二行、并且落在 `minmax(0,1fr)` 那一列的
+     位置，于是**拉成 1088px 宽**横在标题下面（实测 grid-template-columns 是
+     `1087.83px 154.17px 96px 96px`，退出登录的 rect 是 `L99 T158 W1088`）。
+     空列不占宽度，所以这一条**三种状态共用**：登录前（只 1 个孩子）、登录后（4 个）、
+     以及「游览偏好」那颗 2026-09-29 起 `visible=False` 之后（display:none 不生成
+     grid item，还是 4 个）。**别按"现在只看得见 4 个"把它收成 4 列** —— 那颗按钮
+     恢复可见只改 app 里一个词，收成 4 列的话它会当场掉到第二行、重现上面那个坏法。
+     ≤900px 那两档另有 1fr 1fr 的写法（标题与「欢迎」各自跨整行），不受这里影响。 */
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto !important;
+}
+#app-header > :has(.top-title) { flex: 1 1 420px !important; min-width: 0 !important; }
+#app-header > .status-ok { flex: 0 1 auto !important; }
+#app-header .top-title {
+  color: #d7ddff !important;
+  font-size: clamp(20px, 2vw, 30px) !important;
+  letter-spacing: 1px !important;
+  white-space: normal !important;
+  line-height: 1.5 !important;
+}
+#app-header .status-ok, #app-header .status-ok * { color: #e0e6ff !important; }
+#app-header .top-btn {
+  flex: 0 0 auto !important;
+  width: auto !important; min-width: 96px !important;
+  height: 42px !important; padding: 0 18px !important;
+  line-height: 1.2 !important; font-size: 14px !important;
+  border: 1px solid #ffffff50 !important; border-radius: 99px !important;
+  background: #ffffff18 !important; color: #fff !important;
+}
+#app-header .top-btn:hover { background: #ffffff30 !important; }
+#main-tabs { flex-direction: column !important; gap: 18px !important; }
+#main-tabs > .tab-nav {
+  display: flex !important; flex-direction: row !important;
+  width: 100% !important; height: auto !important;
+  gap: 8px !important; padding: 6px !important; box-sizing: border-box;
+  border: 1px solid #e0e4f3 !important; border-radius: 18px !important;
+  background: #ffffffbd !important; overflow-x: auto;
+}
+#main-tabs > .tab-nav button {
+  flex: 0 0 auto !important; min-height: 44px; height: auto !important;
+  padding: 12px 26px !important; border: 0 !important;
+  border-radius: 12px !important; color: #64708e !important;
+  white-space: nowrap !important; background: transparent !important;
+}
+#main-tabs > .tab-nav button.selected,
+#main-tabs > .tab-nav button[aria-selected="true"] {
+  background: linear-gradient(110deg, #8a70e7, #536fed) !important;
+  color: #fff !important; box-shadow: 0 4px 12px #6473de30;
+}
+#main-tabs > .tabitem {
+  width: 100% !important; min-width: 0 !important; box-sizing: border-box;
+  padding: 22px !important; border: 1px solid #e0e4f3 !important;
+  border-radius: 22px !important; background: #ffffffd9 !important;
+  box-shadow: 0 8px 30px #34397508;
+}
+#main-tabs .prose h3 { color: #455487 !important; }
+#guide-feedback > button {
+  background: #e9e8ff !important; color: #43358f !important;
+  border: 1px solid #c8c2f0 !important; border-radius: 12px !important;
+  min-height: 46px; padding: 12px 16px !important; font-weight: 600;
+}
+#guide-feedback > button:hover { background: #dcd8fc !important; }
+#guide-feedback > button * { color: inherit !important; }
+#main-tabs label > span, #main-tabs [data-testid="block-info"] {
+  background: #eef0fb !important; color: #53617f !important;
+}
+#main-chatbot, #main-tabs .live2d-wrap, #main-tabs .video-wrap {
+  border: 1px solid #e0e4f3 !important; border-radius: 18px !important;
+  box-shadow: 0 6px 20px #3439750a !important;
+}
+#main-chatbot { background: #f7f8fe !important; }
+#main-chatbot .message.user, #main-chatbot .flex-wrap.user { background: #e9e9fc !important; color: #293451 !important; }
+#main-chatbot .message.bot, #main-chatbot .flex-wrap.bot { background: #fff !important; color: #293451 !important; }
+#main-chatbot .message .prose {
+  background: transparent !important; color: #293451 !important;
+  border: 0 !important; box-shadow: none !important;
+}
+#main-chatbot .message .prose p { color: inherit !important; }
+#main-tabs .chat-input-row { border-color: #d9dff4 !important; box-shadow: 0 5px 18px #646dcc12 !important; }
+#main-tabs .spot-caption, #main-tabs .spot-link { color: #6570ba !important; }
+#scenic-map-frame { padding: 0 !important; overflow: hidden; border-radius: 18px; }
+.guide-start-video {
+  position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+  z-index: 5; padding: 12px 22px; border: 0; border-radius: 24px;
+  background: #6155cd; color: #fff; cursor: pointer; white-space: nowrap;
+}
+.guide-start-video[hidden] { display: none !important; }
+/* Compact, readable feedback report tables without stretching numeric cells. */
+.gradio-container .fb-report table {
+  width: auto !important; min-width: min(100%, 360px) !important;
+  max-width: 100% !important; border-collapse: collapse !important;
+  margin: 10px 0 22px !important; font-size: 14px !important;
+}
+.gradio-container .fb-report th, .gradio-container .fb-report td {
+  padding: 7px 14px !important; line-height: 1.45 !important;
+  min-width: 64px !important; max-width: 240px !important;
+  border: 1px solid #e6e3ee !important; text-align: center !important;
+}
+.gradio-container .fb-report th { background: #efecfa !important; color: #4f4670 !important; }
+.gradio-container .fb-report tr:nth-child(even) td { background: #faf9fd !important; }
+.gradio-container .fb-report td:first-child { white-space: nowrap; }
+#visit-route-options .wrap { gap: 10px !important; }
+#visit-route-options label {
+  flex: 1 1 220px; padding: 16px !important; border-radius: 14px !important;
+  background: #f7f5ff !important; border: 1px solid #ddd6f5 !important;
+}
+#visit-route-intro, #visit-route-result {
+  padding: 20px !important; border-radius: 16px !important;
+  border: 1px solid #e4dff4 !important; background: #fff !important;
+}
+#visit-route-result { background: #f6f3ff !important; }
+/* 「清空选择」—— 单选列表正下方那颗右边对齐的文字钮（gradio 的 Radio 没有取消选中的交互，
+   见 app_sadtalker.py 里 visit_clear_btn 的注释）。观感对齐浮层上的「暂时跳过」#rt-skip：
+   透明底、无边、灰字，hover 才浮出浅底 —— 它是个撤销动作，不该跟主按钮抢视线。
+   justify-content 放在行上（那颗按钮独占了这一行），比给按钮写 margin-left:auto 更直白。 */
+#visit-clear-row { justify-content: flex-end !important; margin: 10px 0 0 0 !important; }
+#visit-clear-btn {
+  flex: 0 0 auto !important; width: auto !important; min-width: 0 !important;
+  height: 38px !important; padding: 0 18px !important;
+  border: 0 !important; border-radius: 10px !important;
+  background: transparent !important; color: #66718d !important;
+  font-size: 14px !important; font-weight: 600 !important;
+}
+#visit-clear-btn:hover { color: #3b4a72 !important; background: #f2f4fd !important; }
+#chat-history-open {
+  position: absolute !important; top: 6px !important; right: 48px !important;
+  width: 30px !important; height: 30px !important; min-width: 30px !important;
+  padding: 0 !important; border-radius: 50% !important; z-index: 6;
+  background: #fff !important; color: #67548d !important;
+  border: 1px solid #ddd6eb !important; font-size: 22px !important;
+}
+#chat-history-panel {
+  position: fixed !important; left: 50% !important; top: 8vh !important;
+  transform: translateX(-50%); width: min(760px, 92vw) !important;
+  max-height: 84vh !important; overflow-y: auto !important; z-index: 1200 !important;
+  padding: 22px !important; border-radius: 18px !important;
+  background: #fff !important; border: 1px solid #dad2ec !important;
+  box-shadow: 0 20px 80px #28204455 !important;
+}
+.history-meta, .history-empty { color: #81768e; }
+.history-entry h4 { margin: 14px 0 8px; color: #554071; }
+.history-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px;
+  background: #f7f4fc; border-radius: 10px; line-height: 1.7; }
+#popular-questions {
+  gap: 7px !important; padding: 12px 14px !important;
+  border: 1px solid #e6e3f6 !important; border-radius: 18px !important;
+  background: #ffffffed !important; box-shadow: 0 6px 20px #6d5eb712;
+}
+#popular-title { margin: 0 !important; min-height: 0 !important; color: #786a9a !important; }
+#popular-title p { margin: 0 !important; font-size: 14px !important; }
+#popular-questions .popular-question {
+  text-align: left !important; justify-content: flex-start !important;
+  border: 1px solid #e5e1f1 !important; background: #faf9ff !important;
+  border-radius: 12px !important; color: #403858 !important;
+  padding: 9px 14px !important; min-height: 38px !important; white-space: normal !important;
+}
+#popular-questions .popular-question:hover { background: #eeeaff !important; }
+#chat-col .progress-text, #chat-col .eta-bar,
+#guide-photo-col .progress-text, #guide-photo-col .eta-bar { display: none !important; }
+#app-header button:focus-visible, #main-tabs button:focus-visible {
+  outline: 3px solid #a399f4 !important; outline-offset: 3px;
+}
+@media (max-width: 900px) {
+  .gradio-container.gradio-container { padding: 12px !important; }
+  #app-header { padding: 22px !important; }
+  #app-header:not(.hide) { grid-template-columns: 1fr 1fr !important; }
+  #app-header > :has(.top-title), #app-header > .status-ok { grid-column: 1 / -1; }
+  #main-tabs > .tabitem { padding: 14px !important; }
+}
+@media (max-width: 640px) {
+  .gradio-container.gradio-container { padding: 10px 8px !important; }
+  #app-header:not(.hide) {
+    display: grid !important; grid-template-columns: 1fr 1fr !important;
+    margin: 0 !important; padding: 22px 18px !important;
+    gap: 18px 12px !important; border-radius: 20px !important;
+  }
+  #app-header .top-title { font-size: clamp(18px, 5.1vw, 27px) !important; letter-spacing: 0 !important; }
+  #app-header .top-btn { min-height: 44px !important; }
+  #main-tabs { gap: 12px !important; }
+  #main-tabs > .tab-nav button { flex: 1 0 auto !important; padding: 10px 12px !important; }
+  #main-tabs > .tabitem { padding: 10px !important; border-radius: 16px !important; }
+  #main-tabs > .tabitem > .row { flex-direction: column !important; }
+  #main-tabs > .tabitem > .row > .column { min-width: 0 !important; width: 100% !important; }
+}
+/* Feedback statistics and visitor concerns share the desktop row. */
+.feedback-analysis-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:28px; align-items:start; }
+.feedback-analysis-grid section { min-width:0; padding:18px; border:1px solid #e5def2; border-radius:16px; background:#ffffffb8; overflow-x:auto; }
+.feedback-analysis-grid section > :first-child { margin-top:0; }
+.feedback-analysis-grid table { color:#423753; }
+.feedback-analysis-grid li { margin:8px 0; line-height:1.65; overflow-wrap:anywhere; }
+#visitor-location-signal { display:none!important; }
+#visitor-location-status { padding:12px 16px; border-radius:12px; background:#f0edff; color:#534774; }
+.locate-action { cursor:pointer; padding:10px 18px; border-radius:12px; background:#eee9fc; color:#51427c; border:1px solid #d5caed; }
+.photo-source-backdrop { position:fixed; inset:0; z-index:99999; display:flex; align-items:flex-end; justify-content:center; background:#17132977; }
+.photo-source-sheet { width:min(100%,480px); box-sizing:border-box; padding:22px 20px calc(20px + env(safe-area-inset-bottom)); border-radius:24px 24px 0 0; background:#fbfaff; color:#372b50; box-shadow:0 -12px 40px #251c4326; }
+.photo-source-sheet h3 { margin:0 0 16px; font-size:18px; }
+.photo-source-sheet button { display:block; width:100%; border:1px solid #e4dcf1; padding:15px; margin-top:10px; border-radius:14px; background:#f1edfc; color:#4b3a75; font-size:16px; cursor:pointer; }
+.photo-source-sheet button:last-child { background:white; color:#766c85; }
+@media(max-width:760px) { .feedback-analysis-grid { grid-template-columns:minmax(0,1fr); gap:16px; } .feedback-analysis-grid section { padding:12px; } }

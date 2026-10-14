@@ -1,0 +1,34 @@
+#personal-home-btn {width:44px!important;min-width:44px!important;height:44px!important;padding:4px!important;border:0!important;border-radius:50%!important;background:transparent!important;box-shadow:none!important;flex:none!important;}
+#personal-home-btn img {width:36px!important;height:36px!important;margin:0!important;}
+#personal-home-btn:hover {background:rgba(255,255,255,.12)!important;}
+#personal-home-btn:focus-visible {outline:2px solid #9b6c24;outline-offset:2px;}
+#app-header.hide {display:none!important;}
+#personal-entry {display:none!important;}
+#personal-home-btn::before {border-radius:50%;}
+#personal-home .personal-profile {display:flex;align-items:center;gap:16px;}
+#personal-home .personal-avatar {width:64px;height:64px;flex:none;overflow:hidden;background:#f6efdf;}
+#personal-home .personal-avatar img {width:100%;height:100%;object-fit:cover;}
+#personal-home .personal-role {color:#8b806f;margin:0;}
+#personal-home .personal-fields {margin:18px 0;}
+#personal-home .personal-scope {font-size:13px;color:#8b806f;}
+#personal-home .personal-record-list .wrap {display:flex;flex-direction:column;gap:8px;}
+#personal-home .personal-record-list label {width:100%;padding:12px!important;align-items:flex-start;}
+#personal-home .personal-record-list label span {white-space:pre-line;overflow-wrap:anywhere;line-height:1.65;}
+#personal-home .history-entry {padding:18px;border-radius:12px;background:#fffdf8;border:1px solid #e8dfce;}
+#personal-home .history-text {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8;}
+#personal-home .history-meta {font-size:13px;color:#8b806f;}
+#personal-home .personal-review {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;}
+#personal-home {max-width:860px;margin:24px auto;min-height:calc(100vh - 170px);gap:20px;}
+#personal-actions {margin-top:auto;padding-top:20px;border-top:1px solid #e5dfd5;}
+.personal-card {background:#fffdf8;border:1px solid #e8dfce;border-radius:16px;padding:24px;color:#393225;}
+.personal-card h2 {margin:8px 0;}.personal-avatar {width:52px;height:52px;border:1px solid #d0b078;border-radius:50%;display:grid;place-items:center;font-size:26px;}
+.personal-fields {display:grid;grid-template-columns:100px minmax(0,1fr);gap:10px 20px;margin:24px 0;}
+.personal-fields dt {color:#8b806f;}.personal-fields dd {margin:0;overflow-wrap:anywhere;}
+.personal-counts {padding-top:14px;border-top:1px solid #eee5d6;}
+.personal-review {padding:14px 0;border-top:1px solid #eee5d6;}.personal-review p {white-space:pre-wrap;overflow-wrap:anywhere;}
+.work-ticket {padding:20px;border:1px solid #e4dac8;border-radius:14px;background:#fffdf8;color:#393225;}
+.work-ticket header {display:flex;align-items:center;justify-content:space-between;gap:16px;}.work-ticket h3 {margin:0;overflow-wrap:anywhere;}
+.work-status {white-space:nowrap;border-radius:16px;padding:4px 12px;font-size:14px;}.work-status.waiting {background:#f4e5c8;color:#805912;}.work-status.processing {background:#e1eefb;color:#22599c;}.work-status.resolved {background:#e0efdf;color:#387132;}
+.work-meta {color:#827869;font-size:13px;line-height:1.7;}.work-text {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8;}
+.work-message {border-top:1px solid #e8dfcf;padding:16px 0;}.work-message small {display:block;color:#827869;margin:5px 0;}
+@media(max-width:640px) {#personal-home {margin:12px auto;padding:0 8px;}.personal-card,.work-ticket {padding:16px;}.personal-fields {grid-template-columns:76px minmax(0,1fr);gap:10px;}}
