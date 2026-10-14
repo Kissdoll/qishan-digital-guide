@@ -237,3 +237,12 @@ ffmpeg.exe
 
 # 画质标定的临时产物（tools/compare_quality.py 的拼图）
 tools/_shots/
+!assets/app_theme.css
+!assets/mobile_experience.js
+!assets/personal-user.svg
+!assets/user_features.css
+!assets/login/
+!assets/login/bg.jpg
+!assets/login/girl.png
+!assets/login/title.woff2
+!assets/login/FONT-LICENSE.txt
