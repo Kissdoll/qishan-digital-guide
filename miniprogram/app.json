@@ -1,0 +1,70 @@
+{
+  "pages": [
+    "pages/guide/index",
+    "pages/map/index",
+    "pages/reviews/index",
+    "pages/profile/index",
+    "pages/login/index",
+    "pages/routes/index",
+    "pages/map-full/index",
+    "pages/records/index",
+    "pages/privacy/index",
+    "pages/account/index",
+    "pages/voice-call/index"
+  ],
+  "window": {
+    "navigationBarTitleText": "AI数字导游",
+    "navigationBarBackgroundColor": "#eef0fc",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#eef0fc"
+  },
+  "tabBar": {
+    "color": "#7d778c",
+    "selectedColor": "#7557d5",
+    "backgroundColor": "#ffffff",
+    "list": [
+      {
+        "pagePath": "pages/guide/index",
+        "text": "AI导游",
+        "iconPath": "assets/tab-guide.png",
+        "selectedIconPath": "assets/tab-guide-active.png"
+      },
+      {
+        "pagePath": "pages/map/index",
+        "text": "景区地图",
+        "iconPath": "assets/tab-map.png",
+        "selectedIconPath": "assets/tab-map-active.png"
+      },
+      {
+        "pagePath": "pages/reviews/index",
+        "text": "游客评论",
+        "iconPath": "assets/tab-reviews.png",
+        "selectedIconPath": "assets/tab-reviews-active.png"
+      },
+      {
+        "pagePath": "pages/profile/index",
+        "text": "个人中心",
+        "iconPath": "assets/tab-profile.png",
+        "selectedIconPath": "assets/tab-profile-active.png"
+      }
+    ]
+  },
+  "usingComponents": {
+    "demo-banner": "/components/demo-banner/index",
+    "privacy-gate": "/components/privacy-gate/index",
+    "star-rating": "/components/star-rating/index"
+  },
+  "permission": {
+    "scope.userLocation": {
+      "desc": "仅在您点击定位后，用于在景区地图展示当前位置"
+    }
+  },
+  "requiredPrivateInfos": ["getLocation"],
+  "networkTimeout": {
+    "request": 120000,
+    "uploadFile": 120000,
+    "downloadFile": 120000
+  },
+  "lazyCodeLoading": "requiredComponents",
+  "sitemapLocation": "sitemap.json"
+}

@@ -1,0 +1,132 @@
+/* 顶层板块侧栏。原生 Gradio 页签、子页签及后台权限保持原有绑定。 */
+#guide-sidebar-shell, #guide-sidebar-toggle, #guide-sidebar-backdrop,
+#guide-sidebar-collapse {display:none;}
+/* 侧栏宽度：236 × 1.2 = 283.2 ≈ 283px（2026-10-23 用户要求再扩大 20%）。
+   下面所有依赖宽度的定位（抽屉展开时的菜单按钮、收起后的浮出按钮）
+   都从这一个变量算，别再写死数字。 */
+body.guide-sidebar-mode {--guide-sidebar-width:283px;}
+body.guide-sidebar-mode .gradio-container.gradio-container {
+  width:100%!important;max-width:none!important;min-height:100vh!important;
+  margin:0!important;padding:22px 30px 24px calc(var(--guide-sidebar-width) + 30px)!important;
+  box-sizing:border-box!important;
+}
+body.guide-sidebar-mode #guide-sidebar-shell {
+  display:block;position:fixed;inset:0 auto 0 0;width:var(--guide-sidebar-width);z-index:110;
+  background:#fff;border-right:1px solid #e9e8f0;box-sizing:border-box;
+  font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#364157;
+}
+.guide-sidebar-brand {display:flex;align-items:center;gap:12px;padding:34px 56px 0 22px;}
+.guide-sidebar-brand > div {flex:1;min-width:0;}
+.guide-sidebar-emblem {display:grid;place-items:center;width:42px;height:42px;flex:none;border-radius:13px;background:#7462ca;color:#fff;}
+.guide-sidebar-emblem svg {width:26px;height:26px;}
+.guide-sidebar-brand strong {display:block;font-size:21px;font-weight:700;line-height:1.45;letter-spacing:1px;overflow-wrap:anywhere;}
+.guide-sidebar-brand small {display:block;margin-top:3px;font-size:9px;letter-spacing:2.5px;color:#9b92af;}
+.guide-sidebar-caption {margin:36px 26px 0;color:#aaa2b6;font-size:11px;letter-spacing:2px;}
+.guide-sidebar-bottom {position:absolute;bottom:22px;left:16px;right:16px;}
+#guide-sidebar-personal {display:flex;align-items:center;gap:12px;width:100%;padding:13px 16px;margin:0 0 14px;
+  border:0;border-radius:11px;background:transparent;color:#7d768d;font-size:14px;text-align:left;cursor:pointer;font-family:inherit;}
+#guide-sidebar-personal svg {width:20px;height:20px;flex:none;}
+#guide-sidebar-personal:hover {background:#f6f3fc;color:#7862be;}
+#guide-sidebar-personal[aria-current="page"] {background:#7764c8;color:#fff;}
+.guide-sidebar-note {border-radius:14px;background:#f4f1fb;padding:17px 16px;color:#827592;}
+.guide-sidebar-note strong {display:block;margin-bottom:7px;color:#5c4e78;font-size:12px;line-height:1.7;}
+.guide-sidebar-note p {margin:0;font-size:11px;line-height:1.9;}
+body.guide-sidebar-mode .gradio-container #main-tabs > .tab-nav {
+  position:fixed!important;inset:var(--guide-sidebar-nav-top,139px) auto 190px 0!important;z-index:111!important;
+  display:flex!important;flex-direction:column!important;align-items:stretch!important;justify-content:flex-start!important;
+  width:var(--guide-sidebar-width)!important;height:auto!important;min-height:0!important;box-sizing:border-box!important;
+  padding:0 16px!important;gap:7px!important;margin:0!important;border:0!important;border-radius:0!important;
+  background:transparent!important;box-shadow:none!important;overflow-x:hidden!important;overflow-y:auto!important;
+  scrollbar-width:thin;scrollbar-color:#ded8eb transparent;
+}
+body.guide-sidebar-mode .gradio-container #main-tabs > .tab-nav > button {
+  flex:0 0 auto!important;width:100%!important;min-width:0!important;min-height:46px!important;height:auto!important;
+  box-sizing:border-box!important;margin:0!important;padding:13px 16px!important;text-align:left!important;
+  border:0!important;border-radius:11px!important;background:transparent!important;color:#8c8499!important;
+  box-shadow:none!important;font-size:14px!important;font-weight:400!important;line-height:20px!important;white-space:nowrap!important;
+}
+body.guide-sidebar-mode #main-tabs > .tab-nav > button::before {
+  content:"";display:inline-block;vertical-align:-4px;width:20px;height:20px;margin-right:12px;
+  background:currentColor;-webkit-mask:var(--sidebar-icon) center / contain no-repeat;mask:var(--sidebar-icon) center / contain no-repeat;
+}
+body.guide-sidebar-mode #main-tabs > .tab-nav > button::after {display:none!important;}
+body.guide-sidebar-mode .gradio-container #main-tabs > .tab-nav > button:hover {background:#f6f3fc!important;color:#7560b5!important;}
+body.guide-sidebar-mode .gradio-container #main-tabs > .tab-nav > button[aria-selected="true"] {
+  background:#7764c8!important;color:#fff!important;box-shadow:0 4px 12px #6c58b51c!important;
+}
+body.guide-sidebar-mode.guide-sidebar-personal .gradio-container #main-tabs > .tab-nav > button[aria-selected="true"] {
+  background:transparent!important;color:#8c8499!important;box-shadow:none!important;
+}
+/* 个人中心独立于 Tabs；保留其打开状态时的侧栏，隐藏右侧旧页签内容。 */
+body.guide-sidebar-mode .gradio-container #main-tabs.hide {display:flex!important;height:0!important;min-height:0!important;margin:0!important;padding:0!important;gap:0!important;}
+body.guide-sidebar-mode #main-tabs.hide > :not(.tab-nav) {display:none!important;}
+body.guide-sidebar-mode .gradio-container #main-tabs {gap:0!important;min-width:0!important;}
+body.guide-sidebar-mode .gradio-container #app-header:not(.hide) {
+  display:flex!important;flex-wrap:nowrap!important;position:relative!important;align-items:center!important;justify-content:space-between!important;
+  min-height:76px!important;padding:16px 22px!important;margin:0!important;border:1px solid #e9e8f2!important;
+  border-radius:14px!important;background:#ffffffd9!important;box-shadow:none!important;gap:12px!important;
+}
+body.guide-sidebar-mode #app-header > :has(.top-title) {flex:1 1 auto!important;min-width:0!important;}
+body.guide-sidebar-mode #app-header .top-title {color:#42445e!important;font-size:18px!important;line-height:1.5!important;font-weight:600!important;letter-spacing:0!important;}
+body.guide-sidebar-mode #app-header .top-title::before {content:"我的导览空间 / ";font-size:12px;font-weight:400;color:#a39aad;margin-right:8px;}
+body.guide-sidebar-mode #app-header .status-ok, body.guide-sidebar-mode #app-header .status-ok * {color:#9a90a7!important;font-size:12px!important;}
+body.guide-sidebar-mode #app-header .status-ok {flex:0 1 auto!important;margin:0!important;}
+body.guide-sidebar-mode #personal-home {max-width:none!important;width:100%!important;margin:0!important;}
+#guide-sidebar-personal:focus-visible, #guide-sidebar-toggle:focus-visible,
+#guide-sidebar-collapse:focus-visible {outline:2px solid #9981d6;outline-offset:3px;}
+/* 宽屏：侧栏右上角一个「隐藏侧栏」按钮；收起后左侧只留一个浮出的菜单按钮，
+   右栏全宽（padding 回到 30px），页头补左内边距，别让浮出按钮压住标题。 */
+@media(min-width:1001px) {
+  body.guide-sidebar-mode #guide-sidebar-collapse {
+    display:grid;place-items:center;position:absolute;top:35px;right:14px;
+    width:30px;height:30px;padding:6px;border:0;border-radius:8px;
+    background:transparent;color:#a79dbb;cursor:pointer;
+  }
+  body.guide-sidebar-mode #guide-sidebar-collapse:hover {background:#f2effa;color:#7764ba;}
+  #guide-sidebar-collapse svg {width:18px;height:18px;}
+  body.guide-sidebar-mode #guide-sidebar-shell,
+  body.guide-sidebar-mode .gradio-container #main-tabs > .tab-nav {transition:transform .18s ease,visibility .18s;}
+  body.guide-sidebar-mode.guide-sidebar-collapsed .gradio-container.gradio-container {padding-left:30px!important;}
+  body.guide-sidebar-mode.guide-sidebar-collapsed #guide-sidebar-shell,
+  body.guide-sidebar-mode.guide-sidebar-collapsed .gradio-container #main-tabs > .tab-nav {
+    transform:translateX(-100%);visibility:hidden;
+  }
+  body.guide-sidebar-mode.guide-sidebar-collapsed #guide-sidebar-toggle {
+    display:grid;place-items:center;position:fixed;z-index:114;top:27px;left:25px;
+    width:36px;height:36px;padding:7px;border:0;border-radius:9px;
+    background:#f2effa;color:#7764ba;cursor:pointer;
+  }
+  body.guide-sidebar-mode.guide-sidebar-collapsed #guide-sidebar-toggle svg {width:21px;height:21px;}
+  body.guide-sidebar-mode.guide-sidebar-collapsed .gradio-container #app-header:not(.hide) {padding-left:61px!important;}
+}
+@media(max-height:760px) and (min-width:1001px) {
+  .guide-sidebar-note {display:none;}
+  body.guide-sidebar-mode .gradio-container #main-tabs > .tab-nav {bottom:95px!important;}
+  .guide-sidebar-bottom {bottom:15px;}
+}
+@media(max-width:1000px) {
+  body.guide-sidebar-mode .gradio-container.gradio-container {padding:12px!important;}
+  body.guide-sidebar-mode #guide-sidebar-shell, body.guide-sidebar-mode .gradio-container #main-tabs > .tab-nav {
+    transform:translateX(-100%);transition:transform .18s ease;
+  }
+  body.guide-sidebar-mode.guide-sidebar-open #guide-sidebar-shell, body.guide-sidebar-mode.guide-sidebar-open .gradio-container #main-tabs > .tab-nav {transform:translateX(0);}
+  body.guide-sidebar-mode #guide-sidebar-toggle {
+    display:grid;place-items:center;position:fixed;z-index:114;top:27px;left:25px;width:36px;height:36px;padding:7px;
+    border:0;border-radius:9px;background:#f2effa;color:#7764ba;cursor:pointer;
+  }
+  #guide-sidebar-toggle svg {width:21px;height:21px;}
+  /* 抽屉展开时按钮贴在抽屉右缘内侧 15px 处（原来是 236−51=185px 写死的）。 */
+  body.guide-sidebar-mode.guide-sidebar-open #guide-sidebar-toggle {left:calc(var(--guide-sidebar-width) - 51px);top:35px;}
+  body.guide-sidebar-mode.guide-sidebar-open #guide-sidebar-backdrop {display:block;position:fixed;inset:0;background:#25203655;z-index:109;}
+  body.guide-sidebar-mode .gradio-container #app-header:not(.hide) {padding-left:61px!important;min-height:66px!important;}
+  body.guide-sidebar-mode #app-header .top-title {font-size:16px!important;}
+  body.guide-sidebar-mode #app-header .top-title::before {display:none;}
+  body.guide-sidebar-mode #app-header .status-ok {display:none!important;}
+  .guide-sidebar-note {display:none;}
+  body.guide-sidebar-mode .gradio-container #main-tabs > .tab-nav {bottom:100px!important;}
+  .guide-sidebar-bottom {bottom:20px;}
+}
+@media(prefers-reduced-motion:reduce) {#guide-sidebar-shell, body.guide-sidebar-mode .gradio-container #main-tabs > .tab-nav {transition:none!important;}}
+
+body.guide-sidebar-mode #app-header > .block {width:auto!important;}
+body.guide-sidebar-mode #app-header > .status-ok {min-width:0!important;width:auto!important;}

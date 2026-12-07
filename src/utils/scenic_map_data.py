@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""ATTRACTIONS 的解析 —— 全项目唯一一份。
+"""景点资料读取：统一管理的景区优先读取景区管理中心保存的资料。
+
+content_managed 景区只使用 scenic_sites.json 中的景点，不再叠加旧地图或
+scenic_content.json。下面保留的解析和覆盖规则仅用于首次保存前的旧资料兼容。
 
 `assets/scenic_map.html` 里的 `ATTRACTIONS` 数组是景点名单的**唯一权威来源**：
 叫什么名字、编号、经纬度、导览图上的像素位置、配哪张照片、图册简介（desc）、
@@ -236,8 +239,13 @@ def load_attractions():
     import 本模块的事实卡，抛异常会让 app 连登录页都起不来、也让检查工具自己先崩。
     降级会被 check_scenic_alignment 的 §13.2 抓成 FAIL，不会静默。
     """
+    from src.utils.scenic_sites import is_legacy, get_site
+    site = get_site()
+    if site.get('content_managed'):
+        return [dict(s) for s in site.get('spots', [])]
     global _cache
-    if _cache is None:
+    legacy = is_legacy()
+    if legacy and _cache is None:
         try:
             with open(MAP_HTML, encoding='utf-8-sig') as f:
                 _cache = parse_attractions(f.read())
@@ -247,8 +255,9 @@ def load_attractions():
     # Read the small editor override on demand so other workers see published changes.
     from src.utils.scenic_admin import read_content
     edits = read_content()
+    records = _cache if legacy else get_site().get('spots', [])
     return [dict(rec, **{k: v for k, v in edits.get(rec['name'], {}).items()
-                         if k in ('desc', 'facts', 'img', 'images')}) for rec in _cache]
+                         if k in ('desc', 'facts', 'img', 'images', 'geo', 'px')}) for rec in records]
 
 
 def attraction_names():
@@ -277,6 +286,9 @@ def load_added_spots():
     没有 `raw` 字段（`parse_attractions` 那个「条目原文」）：这些记录不是从文件里解析出来的，
     没有原始文本片段。唯一的消费者（`_build_scenic_map_html`）只是把它过滤掉，缺了不影响。
     """
+    from src.utils.scenic_sites import managed_content
+    if managed_content():
+        return []
     from src.utils.scenic_admin import read_content
     try:
         edits = read_content()

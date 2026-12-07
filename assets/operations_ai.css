@@ -1,0 +1,33 @@
+/* A native button at the far right of the operations subtab title row. */
+#ops-data-tab {position:relative!important;--ops-ai-icon-size:30px;}
+#ops-report-tabs > .tab-nav {padding-right:44px!important;}
+#ops-ai-open {
+  position:absolute!important;top:0!important;right:0!important;z-index:3;
+  flex:none!important;width:var(--ops-ai-icon-size)!important;min-width:var(--ops-ai-icon-size)!important;height:var(--ops-ai-icon-size)!important;
+  padding:0!important;border:1px solid #ddd6f3!important;border-radius:9px!important;
+  background:#f2edff!important;color:#7764c8!important;font-size:0!important;
+}
+#ops-ai-open::before {content:'✦';font-size:20px;}
+#ops-ai-open:hover {background:#e7dffc!important;}
+#ops-ai-panel {
+  position:absolute!important;right:var(--ops-ai-icon-size)!important;top:var(--ops-ai-icon-size)!important;z-index:1300;
+  flex:none!important;width:550px!important;min-width:550px!important;max-width:550px!important;
+  height:650px!important;min-height:650px!important;max-height:650px!important;
+  box-sizing:border-box!important;padding:16px!important;gap:10px!important;
+  border:1px solid #d9d0ee!important;border-radius:12px!important;
+  background:#fff!important;box-shadow:0 10px 36px #40326730;overflow:hidden!important;
+}
+#ops-ai-panel:not(.hide) {display:flex!important;flex-direction:column!important;}
+#ops-ai-header {flex:0 0 28px!important;min-height:28px!important;flex-wrap:nowrap!important;align-items:center!important;gap:8px!important;}
+#ops-ai-title {flex:1!important;min-width:0!important;margin:0!important;padding:0!important;}
+#ops-ai-title p {margin:0!important;font-size:15px!important;line-height:24px!important;color:#625080;white-space:nowrap;}
+#ops-ai-close {flex:none!important;width:28px!important;min-width:28px!important;height:28px!important;padding:0!important;border:0!important;background:transparent!important;font-size:22px!important;color:#867a9c!important;}
+#ops-ai-chat {flex:1 1 0!important;height:0!important;min-height:0!important;min-width:0!important;margin:0!important;border:1px solid #ece7f5!important;border-radius:10px!important;background:#fcfbff!important;}
+#ops-ai-chat .message {font-size:14px!important;line-height:1.7!important;}
+#ops-ai-status {flex:none!important;min-height:0!important;margin:0!important;padding:0!important;}
+#ops-ai-status p {margin:0!important;font-size:12px!important;color:#a04b55;}
+#ops-ai-composer {flex:none!important;flex-flow:row nowrap!important;align-items:stretch!important;gap:8px!important;}
+#ops-ai-composer > .form {flex:1 1 0!important;min-width:0!important;}
+#ops-ai-question {min-width:0!important;}
+#ops-ai-question textarea {font-size:13px!important;}
+#ops-ai-send {flex:none!important;width:64px!important;min-width:64px!important;padding:10px 12px!important;}

@@ -359,6 +359,40 @@ class LLMTalker():
             f"所有模型名均调用失败:\n" + "\n".join(errors)
         )
 
+    def stream(self, messages, model=None, cancelled=None):
+        """通话专用增量输出；已经输出正文后不跨模型重放回答。"""
+        if not HAS_DASHSCOPE:
+            raise RuntimeError('未安装语音问答所需的模型 SDK。')
+        dashscope.api_key = self._resolve_api_key()
+        selected = model or self.default_model
+        for candidate in dict.fromkeys([selected, *self._fallbacks.get(selected, [])]):
+            emitted = False
+            response = None
+            try:
+                response = Generation.call(model=candidate, messages=_plain(messages),
+                                           result_format='message', stream=True, incremental_output=True,
+                                           max_tokens=500, request_timeout=20, **_extra_kwargs(candidate))
+                for chunk in response:
+                    if cancelled is not None and cancelled.is_set():
+                        return
+                    if chunk.status_code != 200:
+                        raise RuntimeError('模型流式请求失败。')
+                    text = chunk.output.choices[0].message.content
+                    if text:
+                        emitted = True
+                        yield text
+                if emitted:
+                    return
+            except Exception:
+                if emitted:
+                    raise
+            finally:
+                if response is not None and hasattr(response, 'close'):
+                    response.close()
+            if cancelled is not None and cancelled.is_set():
+                return
+        raise RuntimeError('AI 服务暂时无法回复，请稍后重试。')
+
     # ------------------------------------------------------------------
     # 看图讲解（多模态）
     # ------------------------------------------------------------------

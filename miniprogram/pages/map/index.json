@@ -1,0 +1,5 @@
+{
+  "navigationBarTitleText": "景区地图",
+  "enablePullDownRefresh": true,
+  "usingComponents": { "scenic-map": "/components/scenic-map/index" }
+}

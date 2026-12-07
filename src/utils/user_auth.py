@@ -18,7 +18,7 @@ _auth_lock = RLock()
 # ── 角色与板块权限 ────────────────────────────────────────────────────
 #
 # `role` 是**存进 users.json 的字面值**，改这里的键等于改数据，别随手重命名；
-# 中文名只用于界面显示。四档权限 2026-10-13 起生效：
+# 中文名只用于界面显示；2026-10-21 增加志愿者身份及专区权限。
 #
 #   developer  产品开发人员  全部板块（前台四板块 + 运营数据 + 后台管理）
 #   admin      后台管理员    前台四板块 + 后台管理
@@ -32,9 +32,10 @@ _auth_lock = RLock()
 #    scenic_admin.require_admin 决定能不能改景点资料，两边都从这里取 ——
 #    别再各抄一份 `if role == 'admin'`，抄出来的那份不会跟着这张表变。
 ROLES = {
-    'developer': {'label': '产品开发者',   'ops': True,  'console': True,  'work': True},
-    'admin':     {'label': '后台管理员',   'ops': False, 'console': True,  'work': True},
-    'staff':     {'label': '景区工作人员', 'ops': True,  'console': False, 'work': True},
+    'developer': {'label': '产品开发者',   'ops': True,  'console': True,  'work': True, 'volunteer': True},
+    'admin':     {'label': '后台管理员',   'ops': False, 'console': True,  'work': True, 'volunteer': False},
+    'staff':     {'label': '景区工作人员', 'ops': True,  'console': False, 'work': True, 'volunteer': True},
+    'volunteer': {'label': '志愿者',       'ops': False, 'console': False, 'work': False, 'volunteer': True},
     'user':      {'label': '普通游客',     'ops': False, 'console': False, 'work': False},
 }
 
@@ -47,7 +48,7 @@ def role_label(role: str) -> str:
 def can_open(role: str, section: str) -> bool:
     """这个角色能不能看到 `section` 这块后台板块。
 
-    section 为 'ops'（运营数据）、'console'（后台管理）、'work'（工作反馈）。
+    section 为 'ops'（运营数据）、'console'（后台管理）、'work'（工作反馈）、'volunteer'（志愿者专区）。
     认不出的角色一律按普通游客算（全 False），别改成抛异常 —— 这个函数在
     登录回调里，旧 users.json 里一个没见过的 role 不该把整条登录链打断。
     """
@@ -56,11 +57,23 @@ def can_open(role: str, section: str) -> bool:
 
 def is_backstage(role: str) -> bool:
     """是不是「后台账号」（普通游客以外）。清理僵尸账号拿它划界。"""
-    return can_open(role, 'ops') or can_open(role, 'console')
+    return can_open(role, 'ops') or can_open(role, 'console') or can_open(role, 'volunteer')
+
+
+def login_device(device='desktop', user_agent=''):
+    """结合浏览器检测结果和请求头识别移动端，手机桌面模式也受限制。"""
+    if device == 'android':
+        return 'android'
+    mobile_agent = re.search(r'Android|iPhone|iPad|iPod|Mobile|Windows Phone', user_agent or '', re.I)
+    return 'mobile' if device == 'mobile' or mobile_agent else 'desktop'
 
 
 def current_account(user, roles=None):
     """重新校验会话身份及实时权限，只返回当前账号的非敏感信息。"""
+    if (user or {}).get('service_scenic_id'):
+        from src.utils.scenic_sites import active_id
+        if user['service_scenic_id'] != active_id():
+            raise PermissionError('服务景区已切换，请刷新页面后重新登录。')
     name = (user or {}).get('username')
     with _auth_lock:
         record = _load().get(name)
@@ -69,15 +82,20 @@ def current_account(user, roles=None):
         if not (user or {}).get('id') or user['id'] != record.get('id'):
             raise PermissionError('登录状态已失效，请重新登录。')
         role = record.get('role', 'user')
+        device = login_device((user or {}).get('client_device'))
+        if role == 'developer' and device in ('mobile', 'android'):
+            raise PermissionError('开发人员账号仅支持电脑端登录，请使用电脑访问。')
         if roles is not None and role not in roles:
             raise PermissionError('当前账号没有使用该功能的权限。')
         fields = ('id', 'phone', 'email', 'created_at', 'last_login', 'status', 'nickname', 'avatar_file')
-        return dict(username=name, role=role, preferences=dict(record.get('preferences') or {}),
+        return dict(username=name, role=role, client_device=device, preferences=dict(record.get('preferences') or {}),
                     **{key: record.get(key, '') for key in fields})
 
 
 def require_section(user, section):
     account = current_account(user)
+    if section in ('ops', 'console') and account['client_device'] == 'mobile':
+        raise PermissionError('手机端不支持访问后台页面，请使用电脑访问。')
     if not can_open(account['role'], section):
         raise PermissionError('当前账号没有查看该内部板块的权限。')
     return account
@@ -159,7 +177,7 @@ def register(username: str, password: str, role: str = 'user',
 
 
 @_locked
-def login(username: str, password: str) -> Tuple[bool, str, Optional[dict]]:
+def login(username: str, password: str, device='desktop', user_agent='') -> Tuple[bool, str, Optional[dict]]:
     """登录。返回 (成功, 消息, 用户信息或None)"""
     username = username.strip()
     if not username or not password:
@@ -187,6 +205,10 @@ def login(username: str, password: str) -> Tuple[bool, str, Optional[dict]]:
     if user.get('status') == 'banned':
         return False, "账号已被封禁，请联系管理员", None
 
+    device = login_device(device, user_agent)
+    if user.get('role') == 'developer' and device in ('mobile', 'android'):
+        return False, '开发人员账号仅支持电脑端登录，请使用电脑访问。', None
+
     # 更新最后登录时间
     user['last_login'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     _save(users)
@@ -195,6 +217,7 @@ def login(username: str, password: str) -> Tuple[bool, str, Optional[dict]]:
         'username': username,
         'role': user['role'],
         'id': user.get('id', ''),
+        'client_device': device,
     }
 
 

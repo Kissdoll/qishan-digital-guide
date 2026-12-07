@@ -5,6 +5,7 @@ body, .gradio-container.gradio-container {
     radial-gradient(ellipse at 100% 0, #dce9fd, transparent 55%) !important;
   font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
 }
+.gradio-container .main > .wrap > footer { display: none !important; }
 .gradio-container.gradio-container {
   width: 100% !important;
   max-width: 1600px !important;
@@ -103,13 +104,13 @@ body, .gradio-container.gradio-container {
   box-shadow: 0 8px 30px #34397508;
 }
 #main-tabs .prose h3 { color: #455487 !important; }
-#guide-feedback > button {
+#personal-product-suggestion > button {
   background: #e9e8ff !important; color: #43358f !important;
   border: 1px solid #c8c2f0 !important; border-radius: 12px !important;
   min-height: 46px; padding: 12px 16px !important; font-weight: 600;
 }
-#guide-feedback > button:hover { background: #dcd8fc !important; }
-#guide-feedback > button * { color: inherit !important; }
+#personal-product-suggestion > button:hover { background: #dcd8fc !important; }
+#personal-product-suggestion > button * { color: inherit !important; }
 #main-tabs label > span, #main-tabs [data-testid="block-info"] {
   background: #eef0fb !important; color: #53617f !important;
 }
@@ -123,8 +124,10 @@ body, .gradio-container.gradio-container {
 #main-chatbot .message .prose {
   background: transparent !important; color: #293451 !important;
   border: 0 !important; box-shadow: none !important;
+  font-size: 18px !important; line-height: 1.75 !important;
 }
 #main-chatbot .message .prose p { color: inherit !important; }
+#main-chatbot .message .prose :is(p, li, blockquote, td, th) { font-size: inherit !important; line-height: inherit !important; }
 #main-tabs .chat-input-row { border-color: #d9dff4 !important; box-shadow: 0 5px 18px #646dcc12 !important; }
 #main-tabs .spot-caption, #main-tabs .spot-link { color: #6570ba !important; }
 #scenic-map-frame { padding: 0 !important; overflow: hidden; border-radius: 18px; }
@@ -202,8 +205,66 @@ body, .gradio-container.gradio-container {
   border: 1px solid #e5e1f1 !important; background: #faf9ff !important;
   border-radius: 12px !important; color: #403858 !important;
   padding: 9px 14px !important; min-height: 38px !important; white-space: normal !important;
+  font-size: 14px !important; font-weight: 400 !important; line-height: 1.5 !important;
 }
+#popular-questions .popular-question * { font-size: inherit !important; font-weight: inherit !important; }
 #popular-questions .popular-question:hover { background: #eeeaff !important; }
+@media (max-width: 768px) {
+  #main-chatbot .message .prose { font-size: 15px !important; }
+  #popular-questions { padding: 6px 8px !important; gap: 4px !important; border-radius: 12px !important; }
+  #popular-title p { font-size: 12px !important; }
+  #popular-questions .popular-question {
+    font-size: 11px !important; padding: 4px 8px !important;
+    min-height: 26px !important; border-radius: 8px !important;
+  }
+  #main-tabs #chat-col .chat-input-row {
+    height: 56px !important; padding: 0 6px !important; gap: 6px !important;
+    border-radius: 28px !important;
+  }
+  #main-tabs #chat-col .chat-input-row > .form {
+    flex: 1 1 0 !important; min-width: 0 !important;
+    border: 0 !important; background: transparent !important; box-shadow: none !important;
+  }
+  #main-tabs #chat-col .chat-input-row .guide-input {
+    height: 36px !important; min-height: 0 !important; min-width: 0 !important;
+    padding: 0 !important; border: 0 !important; box-shadow: none !important; background: transparent !important;
+  }
+  #main-tabs #chat-col .chat-input-row .guide-input textarea {
+    height: 36px !important; min-height: 36px !important; max-height: 36px !important;
+    padding: 7px 0 !important; line-height: 22px !important; font-size: 16px !important;
+    border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important;
+    white-space: nowrap !important; overflow-y: hidden !important; scrollbar-width: none;
+  }
+  #main-tabs #chat-col .chat-input-row .guide-input textarea::-webkit-scrollbar { display: none; }
+  /* Shrink the layout slots as well as the controls. Only the inner native
+     controls are scaled, so gallery previews keep their viewport positioning. */
+  #main-tabs #chat-col .chat-input-row .chat-upload {
+    height: 44.8px !important; transform: none !important;
+    padding: 0 !important; border: 0 !important; background: transparent !important; box-shadow: none !important;
+  }
+  #main-tabs #chat-col .chat-input-row .chat-upload:not(:has(.thumbnail-item)) {
+    width: 44.8px !important; min-width: 44.8px !important; flex: 0 0 44.8px !important;
+  }
+  #main-tabs #chat-col .chat-input-row .chat-upload:not(:has(.thumbnail-item)) .wrap:not(.default) {
+    width: 56px !important; height: 56px !important; transform: scale(.8) !important; transform-origin: top left;
+  }
+  #main-tabs #chat-col .chat-input-row .chat-upload:has(.thumbnail-item) {
+    flex: 0 1 128px !important; min-width: 0 !important; max-width: 40% !important;
+  }
+  #main-tabs #chat-col #voice-audio,
+  #main-tabs #chat-col .chat-input-row .pill-btn.primary {
+    width: 44.8px !important; height: 44.8px !important; min-width: 44.8px !important;
+    flex: 0 0 44.8px !important; transform: none !important;
+  }
+  #main-tabs #chat-col #voice-audio .audio-container {
+    position: absolute !important; top: 0; left: 0;
+    transform: scale(.8) !important; transform-origin: top left;
+  }
+  #main-tabs #chat-col #voice-audio {
+    padding: 0 !important; border: 0 !important; background: transparent !important; box-shadow: none !important;
+  }
+  #main-tabs #chat-col .chat-input-row .pill-btn.primary::after { font-size: 19.2px; }
+}
 #chat-col .progress-text, #chat-col .eta-bar,
 #guide-photo-col .progress-text, #guide-photo-col .eta-bar { display: none !important; }
 #app-header button:focus-visible, #main-tabs button:focus-visible {

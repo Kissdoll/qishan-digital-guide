@@ -1,0 +1,5 @@
+.stop {
+  padding: 22rpx 0;
+  border-top: 1rpx solid #eee7f5;
+  margin: 16rpx 0;
+}

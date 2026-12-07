@@ -1,0 +1,27 @@
+<view class="rating {{compact ? 'compact' : ''}}">
+  <view class="stars">
+    <button
+      wx:for="{{stars}}"
+      wx:key="*this"
+      class="star"
+      data-star="{{item}}"
+      bindtap="choose"
+      aria-label="第{{item}}颗星，点击选{{value === item - 0.5 ? item : item - 0.5}}分"
+      disabled="{{readonly}}"
+    >
+      <view class="glyph">
+        <text class="outline">☆</text>
+        <view
+          class="fill"
+          style="width:{{value >= item ? 100 : value >= item - 0.5 ? 50 : 0}}%"
+        >
+          ★
+        </view>
+      </view>
+    </button>
+  </view>
+  <text wx:if="{{!compact}}" class="value">
+    {{value ? value + ' 分' : '未评分'}}
+  </text>
+</view>
+<view wx:if="{{!readonly}}" class="hint">点击星星选半分，再点同一颗选整分</view>

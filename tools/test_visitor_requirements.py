@@ -1,11 +1,11 @@
 """Run in the sadtalker environment; --serve starts an isolated UI fixture on 7863."""
-import sys, tempfile, unittest, re
+import sys, tempfile, unittest, re, json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from src.utils import user_auth as auth, data_store as store, recommendation as rec
+from src.utils import user_auth as auth, data_store as store, recommendation as rec, route_store, scenic_sites
 
 # 角色 → 桌面上两个后台顶层页签该不该出现。**独立于 src 写在这里**：从
 # user_auth.ROLES 反推的话，把某个角色的 ops 从 False 改成 True 这类错误会跟着
@@ -14,6 +14,7 @@ WANTED_TABS = {
     'developer': {'运营数据': True,  '后台管理': True},   # 全部板块
     'admin':     {'运营数据': False, '后台管理': True},   # 前台四板块 + 后台管理
     'staff':     {'运营数据': True,  '后台管理': False},  # 前台四板块 + 运营数据
+    'volunteer': {'运营数据': False, '后台管理': False},   # 前台四板块 + 志愿者专区
     'user':      {'运营数据': False, '后台管理': False},  # 前台四板块
 }
 
@@ -21,13 +22,22 @@ class RequirementsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import app_sadtalker as app
-        from src.utils import user_profile, avatar_voices
+        from src.utils import user_profile, avatar_voices, scenic_admin
         cls.app=app
         cls.temp=tempfile.TemporaryDirectory(prefix='visitor-test-')
         cls.addClassCleanup(cls.temp.cleanup)
+        import json
+        heat_file = Path(cls.temp.name) / 'spot_visits.json'
+        heat_file.write_text(json.dumps([
+            {'date': '2026-10-13', 'spot': '山门', 'hour': 8, 'visits': 12},
+            {'date': '2026-10-14', 'spot': '山门', 'hour': 9, 'visits': 20},
+        ], ensure_ascii=False), encoding='utf-8')
         replacements=[(auth,'AUTH_FILE',str(Path(cls.temp.name)/'users.json')),
+                      (route_store, 'FILE', Path(cls.temp.name)/'tour_routes.json'),
+                      (scenic_sites, 'FILE', Path(cls.temp.name)/'scenic_sites.json'),
                       (store,'DATA_DIR',cls.temp.name), (user_profile,'DATA_DIR',cls.temp.name),
                       (avatar_voices,'FILE',Path(cls.temp.name)/'voices.json'),
+                      (scenic_admin,'HEAT_FILE',heat_file),
                       (app,'SadTalker',lambda *a,**kw:None),
                       (app,'TTSTalker',lambda:SimpleNamespace(test=lambda *a,**kw:str(Path(cls.temp.name)/'voice.wav'))),
                       (app,'_prune_uploads',lambda:None),
@@ -41,6 +51,57 @@ class RequirementsTest(unittest.TestCase):
     def event(self,name):
         return next(e for e in self.demo.fns.values() if e.fn is not None and e.fn.__name__==name)
 
+    def test_voice_call_mint_sync_and_logout_revoke(self):
+        import json
+        from src.utils import personal_home
+        user = auth.login('fixture', 'test1234')[2]
+        prefs = personal_home.default_preferences()
+        history = [{'role': 'user', 'content': '介绍山门'}]
+        start = self.event('_start_voice_call')
+        ticket = start.fn(user, prefs['avatar'], prefs['voice'], prefs['language'],
+                          'qwen-turbo', prefs['route'], history, '')
+        token = json.loads(ticket)['token']
+        entry = self.demo.voice_registry.entries[token]
+        entry['history'].append({'role': 'assistant', 'content': '山门采用仿宋风格。'})
+        result = self.event('_sync_voice_call').fn(user, ticket, [])
+        self.assertEqual(len(result), 3)
+        self.assertEqual(result[1][-1]['content'], '山门采用仿宋风格。')
+        self.assertEqual(history, [{'role': 'user', 'content': '介绍山门'}])
+        self.assertEqual(self.event('_reset_voice_call').fn(ticket), '')
+        with self.assertRaises(PermissionError): self.demo.voice_registry.claim(token)
+
+    def test_voice_call_rejects_logged_out_and_wrong_voice(self):
+        import json
+        from src.utils import personal_home
+        prefs = personal_home.default_preferences()
+        start = self.event('_start_voice_call')
+        result = start.fn(None, prefs['avatar'], prefs['voice'], prefs['language'],
+                          'qwen-turbo', prefs['route'], [], '')
+        self.assertIn('error', json.loads(result))
+        user = auth.login('fixture', 'test1234')[2]
+        result = start.fn(user, prefs['avatar'], 'unavailable-voice', prefs['language'],
+                          'qwen-turbo', prefs['route'], [], '')
+        self.assertIn('error', json.loads(result))
+
+    def test_admin_voice_language_callbacks_and_frontend_do_not_mix_languages(self):
+        from src.utils import avatar_voices, personal_home
+        admin = auth.login('admin', 'admin123')[2]
+        load = self.event('_load_voice_language')
+        values = load.fn(personal_home.LIVE, 'zh-HK', '女声')
+        self.assertEqual(values[0]['value'], ['zh-HK-HiuMaanNeural'])
+        catalogue = self.event('_load_voice_catalogue').fn('zh-TW')
+        self.assertEqual([key for _, key in catalogue[0]['choices']], ['zh-TW-HsiaoChenNeural'])
+        self.assertIsNone(catalogue[0]['value'])
+        save = self.event('_save_voice_config')
+        with patch.object(avatar_voices, 'FILE', Path(self.temp.name) / 'admin-language-voices.json'):
+            avatar_voices.ensure_defaults()
+            result = save.fn(admin, personal_home.LIVE, '女声', 'zh-HK', ['zh-HK-HiuMaanNeural'],
+                             'zh-HK-HiuMaanNeural', personal_home.LIVE, 'zh-CN', 'zh-CN-XiaoyiNeural')
+            self.assertEqual(len(result), len(save.outputs))
+            self.assertIn('已保存', result[0])
+            self.assertEqual(result[1]['value'], 'zh-CN')
+            self.assertEqual(result[2]['value'], 'zh-CN-XiaoyiNeural')
+            self.assertTrue(all(key.startswith('zh-CN-') for _, key in result[2]['choices']))
     def test_three_identifiers_required_and_unique(self):
         for identifier in ['fixture','13800000991','FIXTURE@EXAMPLE.COM']:
             self.assertEqual(auth.login(identifier,'test1234')[2]['username'],'fixture')
@@ -181,22 +242,86 @@ class RequirementsTest(unittest.TestCase):
     def test_both_preference_surfaces(self):
         sync=self.event('_sync_visit_surfaces')
         select=self.event('_select_visit_route')
+        choice_index=next(i for i,c in enumerate(sync.outputs) if c.elem_id=='visit-route-options')
         for pref in rec.VISIT_PREFERENCES:
             rid=pref['route_id']
             result=sync.fn(rid,'山门','')
             self.assertEqual(len(result),len(sync.outputs))
-            self.assertEqual(result[5]['value'],rid)
+            self.assertEqual(result[choice_index]['value'],rid)
             self.assertIn(pref['title'],result[0])
             self.assertEqual(select.fn(rid,'山门','')[2],rid)
-        self.assertIsNone(sync.fn('','山门','')[5]['value'])
+        self.assertIsNone(sync.fn('','山门','')[choice_index]['value'])
         self.assertEqual(select.fn(None,'山门','')[2],'')
         # 「清空选择」发的是 NO_ROUTE 哨兵。两个界面都要回到「什么都没选」，
         # 但哨兵本身不能被当成一条路线写回单选列表。
         cleared=sync.fn(rec.NO_ROUTE,'山门','')
-        self.assertIsNone(cleared[5]['value'])
+        self.assertIsNone(cleared[choice_index]['value'])
         self.assertEqual(cleared[0],'')
         for card in cleared[1:5]:
             self.assertEqual(card['variant'],'secondary')
+    def test_service_switch_refreshes_surfaces_and_developer_gate(self):
+        from src.utils import scenic_sites as sites
+        with tempfile.TemporaryDirectory() as directory, patch.object(sites, 'FILE', Path(directory)/'sites.json'):
+            auth.register('site_builder','test1234',role='developer',phone='13800987655',email='site-builder@example.com')
+            developer=auth.login('site_builder','test1234')[2]
+            visitor=auth.login('fixture','test1234')[2]
+            load=self.event('load_site')
+            loaded=load.fn(developer,sites.CAMPUS_ID)
+            self.assertEqual(len(loaded),len(load.outputs))
+            self.assertEqual(loaded[0],sites.CAMPUS_ID)
+            refused=load.fn(visitor,sites.CAMPUS_ID)
+            self.assertTrue(all(v.get('__type__')=='update' for v in refused if isinstance(v,dict)))
+            access=next(e for e in self.demo.fns.values() if e.fn is not None and
+                        any(c.elem_id=='scenic-sites-tab' for c in e.outputs))
+            self.assertFalse(access.fn(visitor)['visible'])
+            self.assertTrue(access.fn(developer)['visible'])
+            self.assertFalse(access.fn(None)['visible'])
+            for index, role in enumerate(('admin', 'staff', 'volunteer')):
+                username = 'site_center_' + role
+                auth.register(username, 'test1234', role=role, phone=str(13800987700 + index),
+                              email=username + '@example.com')
+                account = auth.login(username, 'test1234')[2]
+                self.assertFalse(access.fn(account)['visible'])
+                self.assertFalse(access.fn(dict(account, role='developer'))['visible'])
+            sites.activate_site(developer,sites.CAMPUS_ID)
+            refresh=self.event('_load_service_surfaces')
+            values=refresh.fn()
+            self.assertEqual(len(values),len(refresh.outputs))
+            by_id={c.elem_id:v for c,v in zip(refresh.outputs,values) if c.elem_id}
+            self.assertIn('福建师范大学旗山校区',by_id['lg-hero'])
+            self.assertNotIn('慧解万佛',by_id['lg-hero'])
+            self.assertIn('地图资料待补充',by_id['scenic-map-frame'])
+            self.assertNotIn('山门',by_id['scenic-map-frame'])
+            self.assertEqual(by_id['visit-route-options']['choices'],[])
+            self.assertIn('暂无游览路线',by_id['visit-route-intro'])
+            self.assertIn('fjnu_qishan',by_id['scenic-service-watch'])
+            sites.activate_site(developer,sites.LEGACY_ID)
+            restored=refresh.fn()
+            by_id={c.elem_id:v for c,v in zip(refresh.outputs,restored) if c.elem_id}
+            self.assertIn('慧解万佛',by_id['lg-hero'])
+            self.assertEqual(len(by_id['visit-route-options']['choices']),4)
+
+    def test_campus_chat_uses_only_campus_knowledge_and_discards_previous_area_history(self):
+        from src.utils import scenic_sites as sites
+        with tempfile.TemporaryDirectory() as directory, patch.object(sites, 'FILE', Path(directory)/'sites.json'):
+            auth.register('campus_builder','test1234',role='developer',phone='13800987656',email='campus-builder@example.com')
+            developer=auth.login('campus_builder','test1234')[2]
+            sites.activate_site(developer,sites.CAMPUS_ID)
+            captured=[]
+            def answer(**kwargs):
+                captured.append(kwargs['messages'])
+                return '又玄图书馆是福建师范大学旗山校区的图书馆。'
+            old=[dict(role='assistant',content='万佛寺的山门讲解',scenic_id=sites.LEGACY_ID)]
+            with patch.object(self.app,'LLM_INSTANCE',SimpleNamespace(test=answer)):
+                result=self.app.chat_handler('介绍又玄图书馆',old,None,'zh-CN-XiaoxiaoNeural','test',visit_route='ROUTE_002')
+            self.assertTrue(captured)
+            messages='\n'.join(str(m['content']) for m in captured[0])
+            self.assertIn('福建师范大学旗山校区',messages)
+            self.assertIn('2006年5月8日',messages)
+            self.assertNotIn('万佛寺',messages)
+            self.assertTrue(result[1])
+            self.assertTrue(all(m.get('scenic_id')==sites.CAMPUS_ID for m in result[1]))
+
     def test_unselected_restores_recommendations(self):
         hits=rec.detect_routes('怎么逛')
         self.assertTrue(hits)
@@ -223,35 +348,153 @@ class RequirementsTest(unittest.TestCase):
                                       user_state=None, visit_route='')
             self.assertTrue(captured, '形象名为 %r 时提问没有送到模型' % (name,))
 
+    def test_chitose_routes_to_its_live_model_and_is_present_in_admin(self):
+        import html
+        from src.utils import live2d_avatars
+        change = self.event('_on_avatar_change')
+        result = change.fn(live2d_avatars.CHITOSE)
+        self.assertEqual(len(result), len(change.outputs))
+        self.assertTrue(result[0]['visible'])
+        self.assertFalse(result[1]['visible'])
+        self.assertIsNone(result[2])
+        rendered = html.unescape(result[4]['value'])
+        self.assertIn('const MODELS = ["Chitose"];', rendered)
+        self.assertIn('const CHAR_NAME = "千岁";', rendered)
+        self.assertNotIn('const MODELS = ["Hiyori"];', rendered)
+        restored = html.unescape(change.fn(live2d_avatars.DEFAULT)[4]['value'])
+        self.assertIn('const MODELS = ["Hiyori"];', restored)
+        preview = html.unescape(self.event('_preview_live2d').fn(live2d_avatars.CHITOSE))
+        self.assertTrue(preview.startswith('<iframe title="实时数字人" data-live2d-preview '))
+        self.assertIn('const MODELS = ["Chitose"];', preview)
+        components = {c['props'].get('elem_id'): c for c in self.demo.config['components']}
+        for component_id in ('admin-live2d-avatar', 'admin-voice-avatar'):
+            choices = [value for _, value in components[component_id]['props']['choices']]
+            self.assertIn(live2d_avatars.CHITOSE, choices)
+            self.assertIn(live2d_avatars.DEFAULT, choices)
+        refreshed = self.event('_add_avatar').fn('', None)
+        self.assertIn(live2d_avatars.CHITOSE, [name for _, name in refreshed[0]['value']])
+        self.assertNotIn(live2d_avatars.CHITOSE, refreshed[2]['choices'])
+        self.assertIn(live2d_avatars.CHITOSE, refreshed[4]['choices'])
+
+    def test_chitose_answers_without_a_photo(self):
+        from src.utils import live2d_avatars
+        captured = []
+        def answer(**kwargs):
+            captured.append(kwargs)
+            return '您好。'
+        with patch.object(self.app, 'LLM_INSTANCE', SimpleNamespace(test=answer)):
+            self.app.chat_handler('你好', [], live2d_avatars.CHITOSE, 'zh-CN-YunxiNeural', 'test',
+                                  user_state=None, visit_route='')
+        self.assertTrue(captured)
+
     def test_preference_surfaces_are_identical(self):
         """浮层四张卡 / 标签页单选 / 那张卡的 ::after 文案，三者必须逐项一致。
 
         这是「登录后的浮层与第三板块完全统一（顺序、内容、用户选择）」的机器判据。
-        三份数据分别落在：gr.Button 的构造顺序、gr.Radio 的 choices、_ROUTE_CSS 里
-        **手写死**的 #rt-card-N::after —— 前两份由 VISIT_PREFERENCES 现算，第三份
-        是硬编码，任何一边单独改了都只有一条测试会响，页面上一律看不出来。
+        按钮、单选列表和卡片副标题都应读取当前保存的路线资料。
         """
         import re
         components=self.demo.config['components']
         by_id={c['props'].get('elem_id'):c for c in components}
-        prefs=rec.VISIT_PREFERENCES
+        prefs=rec.current_preferences()
         self.assertEqual([by_id['rt-card-%d'%i]['props']['value'] for i in range(1,5)],
                          [p['title'] for p in prefs], '浮层卡片顺序/文案与 VISIT_PREFERENCES 不一致')
         self.assertEqual([tuple(c) for c in by_id['visit-route-options']['props']['choices']],
                          [(p['title']+' · '+rec.visit_option_summary(p), p['route_id']) for p in prefs],
                          '游览偏好标签页的选项与 VISIT_PREFERENCES 不一致')
-        css=dict(re.findall(r'#rt-card-(\d)::after \{ content: "(.*?)"; \}',
-                            self.app._ROUTE_CSS, re.S))
-        self.assertEqual(sorted(css), ['1','2','3','4'], '四张卡的 ::after 没能在 _ROUTE_CSS 里全部定位到')
+        css=dict(re.findall(r'#rt-card-(\d) \{ --route-summary: (".*?"); \}',
+                            by_id['rt-card-style']['props']['value'], re.S))
+        self.assertIn('content: var(--route-summary', self.app._ROUTE_CSS)
+        self.assertEqual(sorted(css), ['1','2','3','4'], '四张卡没有取得当前路线的副标题')
         for i,pref in enumerate(prefs,1):
-            self.assertEqual(css[str(i)],
+            self.assertEqual(json.loads(css[str(i)]),
                              '%s → %s' % (pref['subtitle'], rec.visit_option_summary(pref)),
                              '第 %d 张卡的副标题与 VISIT_PREFERENCES 漂移了' % i)
         # 「已选」那行与标签页选中的那条必须指向同一路线。
-        picked=self.event('_sync_visit_surfaces').fn(prefs[0]['route_id'],'山门','')
+        sync=self.event('_sync_visit_surfaces')
+        picked=sync.fn(prefs[0]['route_id'],'山门','')
         self.assertIn(prefs[0]['title'],picked[0])
         self.assertIn(rec.visit_option_summary(prefs[0]),picked[0])
-        self.assertEqual(picked[5]['value'],prefs[0]['route_id'])
+        choice_index=next(i for i,c in enumerate(sync.outputs) if c.elem_id=='visit-route-options')
+        self.assertEqual(picked[choice_index]['value'],prefs[0]['route_id'])
+
+    def test_preference_card_batches_preserve_selection_and_match_callbacks(self):
+        original = rec.current_preferences()[0]
+        prefs = [dict(original, route_id='batch_%d' % i, title='路线%d' % i) for i in range(19)]
+        next_batch = self.event('_visit_next_batch')
+        self.assertFalse(any(control.elem_id == 'route-signal' for control in next_batch.outputs))
+        pickers = [event for event in self.demo.fns.values() if event.fn and event.fn.__name__ == '_pick']
+        self.assertEqual(len(pickers), 9)
+        self.assertFalse(any(c['props'].get('elem_id') == 'rt-all-routes' for c in self.demo.config['components']))
+        with patch.object(self.app, 'current_preferences', return_value=prefs), \
+             patch.object(self.app, 'visit_preference', side_effect=lambda rid: next((p for p in prefs if p['route_id'] == rid), None)):
+            values = next_batch.fn(0, 'batch_0')
+            self.assertEqual(len(values), len(next_batch.outputs))
+            self.assertIn('路线0', values[0])
+            self.assertEqual(values[-2]['page'], 1)
+            self.assertEqual(values[1]['value'], '路线9')
+            picked = pickers[0].fn(values[-2], 'batch_0')
+            self.assertEqual(len(picked), len(pickers[0].outputs))
+            self.assertEqual(picked[0], 'batch_9')
+            self.assertEqual(picked[2]['variant'], 'primary')
+            last = next_batch.fn(1, 'batch_9')
+            self.assertEqual(last[1]['value'], '路线18')
+            self.assertFalse(last[2]['interactive'])
+            wrapped = next_batch.fn(2, 'batch_9')
+            self.assertEqual(wrapped[-2]['page'], 0)
+            self.assertIn('路线9', wrapped[0])
+            synced = self.event('_sync_visit_surfaces').fn('batch_0', '山门', '', values[-2])
+            for unchanged in synced[10:13]:
+                self.assertEqual(unchanged, {'__type__': 'update'})
+            self.assertNotIn('value', synced[1])
+
+    def test_route_admin_changes_refresh_frontend_and_clear_deleted_selection(self):
+        from src.utils.route_admin_ui import station_rows
+        with tempfile.TemporaryDirectory() as directory, patch.object(route_store, 'FILE', Path(directory)/'routes.json'):
+            auth.register('route_manager', 'test1234', role='admin', phone='13800987654', email='route-manager@example.com')
+            user=auth.login('route_manager', 'test1234')[2]
+            original=route_store.list_routes()[0]
+            fields=dict(original, name='后台新建体验路线', intro='这条路线用于验证后台管理与前台游览偏好同步。',
+                        preference_title='体验漫游', aliases=['体验漫游路线'])
+            save=self.event('save_route')
+            result=save.fn(user, '', None, fields['name'], fields['hours'], fields['target'],
+                           fields['headline'], fields['intro'], fields['advice'], '\n'.join(fields['aliases']),
+                           fields['preference_title'], fields['preference_subtitle'], station_rows(fields))
+            self.assertEqual(len(result),len(save.outputs))
+            rid,version=result[:2]
+            refresh=self.event('_refresh_route_content')
+            updated=refresh.fn(rid,'山门','')
+            self.assertEqual(len(updated),len(refresh.outputs))
+            by_id={c.elem_id:value for c,value in zip(refresh.outputs,updated) if c.elem_id}
+            self.assertEqual(by_id['visit-route-options']['value'],rid)
+            self.assertIn(rid,[value for _,value in by_id['visit-route-options']['choices']])
+            self.assertEqual(by_id['rt-card-5']['value'], fields['preference_title'])
+            self.assertEqual(by_id['rt-card-5']['variant'], 'primary')
+            card_state = next(value for control, value in zip(refresh.outputs, updated) if type(control).__name__ == 'State')
+            self.assertIn(fields['intro'],by_id['visit-route-intro'])
+            self.assertIn(fields['name'],by_id['scenic-map-frame'])
+            self.assertEqual(by_id['route-signal'],rid)
+            deletion=self.event('delete_route')
+            removed=deletion.fn(user,rid,version,True)
+            self.assertEqual(len(removed),len(deletion.outputs))
+            refreshed=dict((c.elem_id,v) for c,v in zip(refresh.outputs,refresh.fn(rid,'山门','')) if c.elem_id)
+            self.assertIsNone(refreshed['visit-route-options']['value'])
+            self.assertEqual(refreshed['route-signal'],rec.NO_ROUTE)
+            family=rec.find_route('ROUTE_002')
+            route_store.delete_route(user,family['id'],family['version'])
+            # An already-rendered quick card must never change its identity when another route is removed.
+            self.assertEqual(self.event('_pick').fn(card_state, '')[0],'')
+            self.assertEqual(self.event('_select_visit_route').fn(rid,'山门','')[2],'')
+            # Empty collections keep four disabled placeholders and no stale routes.
+            for route in route_store.list_routes():
+                route_store.delete_route(user,route['id'],route['version'])
+            empty=self.event('_sync_visit_surfaces').fn(rid,'山门','')
+            for button in empty[1:5]:
+                self.assertTrue(button['visible'])
+                self.assertFalse(button['interactive'])
+            for button in empty[5:10]:
+                self.assertFalse(button['visible'])
+            self.assertIn('暂无游览路线',empty[-2])
 
     def test_chat_handler_route_recommendation_gate(self):
         for route, expected in [('', True), (rec.NO_ROUTE, True), ('ROUTE_002', False)]:
@@ -283,6 +526,87 @@ class RequirementsTest(unittest.TestCase):
             self.app.chat_handler('你好', [], None, 'zh-CN-XiaoyiNeural', 'test')
             self.assertEqual(tts.call_count, 1)
             self.assertEqual(tts.call_args.kwargs['voice'], 'zh-CN-XiaoyiNeural')
+
+    def test_generated_next_questions_update_buttons_without_entering_tts_or_logs(self):
+        import json
+        from src.utils.followup_questions import questions_from_history
+        user = auth.login('fixture', 'test1234')[2]
+        next_questions = ['山门的榫卯有什么特点？', '大雄宝殿的龙柱有哪些细节？', '天王殿的建筑有哪些特点？']
+        response = '山门采用仿宋建筑风格。<recommended_questions>' + json.dumps({'interest': '建筑艺术', 'questions': next_questions}, ensure_ascii=False) + '</recommended_questions>'
+        old = [{'role': 'user', 'content': '山门有哪些建筑特点？'}]
+        with patch.object(self.app, 'LLM_INSTANCE', SimpleNamespace(test=lambda **kw: response)), \
+                patch.object(self.app.TTS_INSTANCE, 'test', return_value=str(Path(self.temp.name) / 'voice.wav')) as tts, \
+                patch.object(self.app, 'maybe_summarize'):
+            result = self.app.chat_handler(old[0]['content'], old, None, 'zh-CN-XiaoyiNeural', 'test', user_state=user)
+        self.assertEqual(questions_from_history(result[1]), next_questions)
+        self.assertEqual(tts.call_args.args[0], '山门采用仿宋建筑风格。')
+        saved = next(row for row in store._load_json('chat_logs.json') if row['id'] == self.app._LAST_CHAT_LOG_ID)
+        self.assertEqual(saved['assistant_reply'], '山门采用仿宋建筑风格。')
+        refresh = self.event('_refresh_popular')
+        self.assertEqual([update['value'] for update in refresh.fn(user, result[1])], next_questions)
+        self.assertTrue(all(not update['visible'] for update in refresh.fn(None, result[1])))
+        # 每次会话历史改变时刷新，覆盖发送、回车、视频完成及清空对话。
+        self.assertTrue(any(any(tuple(target) == (refresh.inputs[1]._id, 'change') for target in dependency['targets'])
+                            for dependency in self.demo.config['dependencies']))
+        title = next(c for c in self.demo.config['components'] if c['props'].get('elem_id') == 'popular-title')
+        self.assertEqual(title['props']['value'], '推荐提问')
+
+
+    def test_time_dimension_replaces_old_date_controls(self):
+        import json
+        from datetime import date, timedelta
+        from src.utils.scenic_admin import heat_dates
+        by_elem = {c['props'].get('elem_id'): c for c in self.demo.config['components']}
+        self.assertNotIn('heat-start-date', by_elem)
+        self.assertNotIn('heat-end-date', by_elem)
+        self.assertFalse(any(c['type'] == 'datetime' for c in self.demo.config['components']))
+        initial = json.loads(by_elem['heat-time-selection']['props']['value'])
+        latest = heat_dates()[0]
+        self.assertEqual(initial['preset'], '近30天')
+        self.assertEqual(initial['end'], latest)
+        self.assertEqual(initial['start'], (date.fromisoformat(latest) - timedelta(days=29)).isoformat())
+        self.assertIn('时间维度', by_elem['heat-time-dimension']['props']['value'])
+        signal_id = by_elem['heat-time-selection']['id']
+        self.assertTrue(any(any(tuple(t) == (signal_id, 'input') for t in d['targets'])
+                            for d in self.demo.config['dependencies']))
+
+    def test_time_dimension_refresh_and_validation(self):
+        import json
+        auth.register('time_staff', 'test1234', role='staff', phone='13800910098', email='time_staff@example.com')
+        staff = auth.login('time_staff', 'test1234')[2]
+        event = self.event('_load_heat_panel')
+        self.assertEqual(len(event.outputs), 3)
+        result = event.fn(json.dumps({'preset': '近7天'}), staff)
+        self.assertIn('近7天', result[0])
+        self.assertGreater(sum(row[1] for row in result[2]), 0)
+        result = event.fn(json.dumps({'preset': '自定义', 'start': '2026-10-13', 'end': '2026-10-13'}), staff)
+        self.assertIn('2026-10-13 ~ 2026-10-13', result[0])
+        self.assertEqual(sum(row[1] for row in result[2]), 12)
+        bad = event.fn(json.dumps({'preset': '自定义', 'start': '2026-10-14', 'end': '2026-10-01'}), staff)
+        self.assertTrue(all(value.get('__type__') == 'update' and 'value' not in value for value in bad))
+        with self.assertRaises(PermissionError):
+            event.fn(json.dumps({'preset': '近30天'}), auth.login('fixture', 'test1234')[2])
+
+
+    def test_next_questions_are_between_chatbot_and_input(self):
+        components = self.demo.config['components']
+        by_id = {c['id']: c for c in components}
+        order = [c['id'] for c in components]
+        chatbot = next(c['id'] for c in components if c['props'].get('elem_id') == 'main-chatbot')
+        recommendations = next(c['id'] for c in components if c['props'].get('elem_id') == 'popular-questions')
+        input_component = next(c['id'] for c in components if 'guide-input' in (c['props'].get('elem_classes') or []))
+        self.assertLess(order.index(chatbot), order.index(recommendations))
+        self.assertLess(order.index(recommendations), order.index(input_component))
+        def find_chat_column(node):
+            if by_id.get(node.get('id'), {}).get('props', {}).get('elem_id') == 'chat-col':
+                return node
+            for child in node.get('children', []):
+                result = find_chat_column(child)
+                if result:
+                    return result
+        column = find_chat_column(self.demo.config['layout'])
+        direct_ids = [child['id'] for child in column['children']]
+        self.assertLess(direct_ids.index(chatbot), direct_ids.index(recommendations))
 
     def test_unavailable_selection_is_not_silently_reset(self):
         with patch.object(self.app.TTS_INSTANCE, 'test') as tts, \
@@ -351,7 +675,7 @@ class RequirementsTest(unittest.TestCase):
         self.assertEqual(subsections('运营数据'),
                          ['景点分时热度','用户对话分析','多维度游客画像','用户画像','反馈趋势分析'])
         self.assertEqual(subsections('后台管理'),
-                         ['景点图片与介绍','对话记录','使用建议记录','形象与音色管理','用户管理'])
+                         ['景点图片与介绍','游览路线管理','对话记录','产品建议记录','游客评论审核','形象与音色管理','用户管理'])
         # 并块最容易犯的错是连图一起删掉 —— 页面上只是少一张图，不会报任何错。
         # 所以这里既断「图还在」，也断「它是那个子页签里的最后一件」，两句缺一不可。
         inside=descendants('反馈趋势分析')
@@ -370,6 +694,144 @@ class RequirementsTest(unittest.TestCase):
                                     if by_id[i]['type']=='tabitem'
                                     and by_id[i]['props']['label']==label][0]]['props']['visible'],
                              '「%s」对游客可见了 —— 管理入口没关'%label)
+
+    def test_profile_tab_keeps_only_user_selector(self):
+        """「运营数据 → 用户画像」只剩选择用户下拉框（2026-10-23 用户要求）。
+
+        删两个按钮时最容易连**唯一入口**一起删掉：下拉框的 change 必须仍然绑着
+        _profile_select，否则选中用户后详情区不再刷新，页面上看不到任何报错。
+        宽度那条也一起钉住 —— 比例要落在外层 div.form 上；写在下拉框自己身上
+        会在右边留一条边框色空带，静态读 CSS 看不出来。
+        """
+        by_id = {c['id']: c for c in self.demo.config['components']}
+
+        def find(node):
+            for child in node.get('children') or []:
+                comp = by_id.get(child.get('id'))
+                if comp and comp['type'] == 'tabitem' and comp['props'].get('label') == '用户画像':
+                    return child
+                hit = find(child)
+                if hit:
+                    return hit
+            return None
+
+        node = find(self.demo.config['layout'])
+        self.assertIsNotNone(node, '没有「用户画像」子页签')
+        inside = []
+
+        def walk(n):
+            for child in n.get('children') or []:
+                if child.get('id') in by_id:
+                    inside.append(by_id[child['id']])
+                walk(child)
+
+        walk(node)
+        ids = [c['props'].get('elem_id') for c in inside]
+        self.assertIn('profile-user-select', ids)
+        buttons = [c['props'].get('value') for c in inside if c['type'] == 'button']
+        self.assertNotIn('重新生成总结', buttons)
+        self.assertNotIn('清除该用户画像', buttons)
+        events = [e for e in self.demo.fns.values()
+                  if e.fn is not None and e.fn.__name__ == '_profile_select']
+        self.assertEqual(len(events), 1)
+        target, event_name = events[0].targets[0]
+        self.assertEqual(by_id[target]['props']['elem_id'], 'profile-user-select')
+        self.assertEqual(event_name, 'change')
+        # 70% → 当时的 20% = 整行 14%（2026-10-23 第二次调整）。
+        self.assertIn('.form:has(> #profile-user-select) {flex:0 0 14%', self.app._USER_FEATURE_CSS)
+
+    def test_profile_detail_uses_two_columns_with_recent_on_the_right(self):
+        """「最近提问」挪到兴趣分布右边 → 详情拆成两个组件（2026-10-23）。
+
+        这是本文件反复提醒的那类改动：`_profile_detail` 从 1 个返回值变成 2 个，
+        输出列表少接一个不会报错，只会**静默错位** —— 右栏显示上一项的内容。
+        所以这里同时钉住：事件输出恰好是两个、顺序是左→右、布局里也在同一行。
+        """
+        by_id = {c['id']: c for c in self.demo.config['components']}
+        events = [e for e in self.demo.fns.values()
+                  if e.fn is not None and e.fn.__name__ == '_profile_select']
+        self.assertEqual(len(events), 1)
+        outputs = [getattr(c, 'elem_id', None) for c in events[0].outputs]
+        self.assertEqual(outputs, ['profile-detail-main', 'profile-detail-recent'],
+                         '下拉框的输出不再是「左栏 + 右栏」，或顺序反了')
+        # 布局里两个组件都在「用户画像」子树内，且左栏在前（视觉顺序）。
+        def find(node):
+            for child in node.get('children') or []:
+                comp = by_id.get(child.get('id'))
+                if comp and comp['type'] == 'tabitem' and comp['props'].get('label') == '用户画像':
+                    return child
+                hit = find(child)
+                if hit:
+                    return hit
+            return None
+        order = []
+        def walk(node):
+            for child in node.get('children') or []:
+                comp = by_id.get(child.get('id'))
+                if comp and comp['props'].get('elem_id') in ('profile-detail-main',
+                                                             'profile-detail-recent'):
+                    order.append(comp['props']['elem_id'])
+                walk(child)
+        walk(find(self.demo.config['layout']))
+        self.assertEqual(order, ['profile-detail-main', 'profile-detail-recent'])
+        # 5 元组：下拉 + 汇总 + 总览表 + 左栏 + 右栏。
+        values = self.app._refresh_user_profiles(None)
+        self.assertEqual(len(values), 5)
+        self.assertTrue(all(isinstance(v, str) for v in values[3:]),
+                        '详情两个输出都必须是字符串（Markdown 值）')
+        # 「多维度游客画像」两张表 +30%（343px / 312px × 1.3 ≈ 32em / 29em），
+        # 并且用 min(…, 100%) 夹住，窄屏不许溢出。
+        self.assertIn('#profile-dim-spots table {min-width:min(32em, 100%)!important;}',
+                      self.app._USER_FEATURE_CSS)
+        self.assertIn('#profile-dim-interests table {min-width:min(29em, 100%)!important;}',
+                      self.app._USER_FEATURE_CSS)
+
+    def test_profile_detail_lists_zero_interest_keywords(self):
+        """兴趣分布要列出**全部**关键词，包含一次都没命中的 0%（2026-10-23）。
+
+        以前只遍历 interest_weights 的返回值，而它**只含命中过的类别**
+        （语义是为推荐服务、和为 1，不能动），于是只问过一类的用户看到的表
+        只有一行，页面上完全看不出「别的方向一次都没问」。
+        """
+        from src.utils import user_profile
+        name = 'profile-split-fixture'
+        try:
+            user_profile.record_question(name, '介绍一下北宋的历史与古刹渊源')
+            left, right = self.app._profile_detail(name)
+            self.assertIn('**兴趣分布**', left)
+            self.assertIn('**千问画像总结**', left)
+            self.assertNotIn('**最近提问**', left)
+            self.assertIn('**最近提问**', right)
+            self.assertIn('北宋的历史', right)
+            rows = user_profile.interest_breakdown(user_profile.get_profile(name))
+            self.assertEqual(len(rows), len(rec.INTEREST_KEYWORDS))
+            self.assertEqual({c for c, _, _ in rows}, set(rec.INTEREST_KEYWORDS))
+            self.assertEqual(rows[0][0], '历史文化')
+            zeros = [c for c, _, n in rows if n == 0]
+            self.assertTrue(zeros, '样本里应该有没命中的类别')
+            for cat in zeros:
+                self.assertIn(f'| {cat} |', left, f'{cat} 0% 没出现在表里')
+            self.assertRegex(left, r'\| %s \| [░]{10} \| 0 \|' % re.escape(zeros[0]))
+        finally:
+            user_profile.clear_profile(name)
+
+    def test_ops_tab_outputs_line_up_after_detail_split(self):
+        """详情拆成两栏后，运营数据那条刷新事件的元数必须跟着变（2026-10-23）。
+
+        Gradio 按位置配对 outputs：**多给一个值不报错，只会静默错位**，少给才报错。
+        详情由 1 项变 2 项正是这种「页面看着有内容、其实是上一项的值」的高危改动，
+        所以这里既钉总元数，也钉详情那两个位置各自接对了组件。
+        """
+        auth.register('ops_split_staff', 'test1234', role='staff',
+                      phone='13800910431', email='ops_split_staff@example.com')
+        staff = auth.login('ops_split_staff', 'test1234')[2]
+        event = self.event('_on_ops_tab_select')
+        out_ids = [getattr(c, 'elem_id', None) for c in event.outputs]
+        self.assertEqual(out_ids[10:12], ['profile-detail-main', 'profile-detail-recent'])
+        values = event.fn(None, staff)
+        self.assertEqual(len(values), len(event.outputs))
+        self.assertIsInstance(values[10], str)
+        self.assertIsInstance(values[11], str)
 
     # ── 角色细分（2026-10-13 用户要求）──────────────────────────────────
     #
@@ -418,7 +880,7 @@ class RequirementsTest(unittest.TestCase):
         self.assertEqual(auth.role_label('nonsense'), '普通游客')
         # 「后台账号」这条界：清理僵尸账号只删界外的普通游客，界内的一律跳过。
         self.assertEqual(sorted(r for r in WANTED_TABS if auth.is_backstage(r)),
-                         ['admin', 'developer', 'staff'])
+                         ['admin', 'developer', 'staff', 'volunteer'])
 
     def test_login_gates_backstage_tabs_by_role(self):
         """登录后下发哪两块后台板块按角色分；**手机端两块都不下发**。
@@ -438,12 +900,30 @@ class RequirementsTest(unittest.TestCase):
                 if device == 'mobile':
                     expected = {'运营数据': False, '后台管理': False}
                     self.assertEqual(got, expected,
-                                     '%s 在手机上登录拿到了后台页签（%s）—— 手机版只有'
-                                     '「AI 数字导游」和「景区地图」' % (role, got))
+                                     '%s 在手机上登录拿到了后台页签（%s）' % (role, got))
+                    if role == 'developer':
+                        self.assertIsNone(result[0])
+                        self.assertIn('仅支持电脑端登录', result[6])
+                    else:
+                        self.assertEqual(result[0]['role'], role)
                 else:
                     self.assertEqual(got, WANTED_TABS[role],
                                      '%s 登录后后台页签显隐不对：期望 %s，实际 %s'
                                      % (role, WANTED_TABS[role], got))
+
+    def test_phone_request_headers_gate_login_even_with_desktop_signal(self):
+        for index, role in enumerate(('developer', 'admin', 'staff')):
+            name = 'request_device_' + role
+            auth.register(name, 'test1234', role, f'1990000020{index}', name+'@example.invalid')
+            result = self.event('_submit').fn(name, 'test1234', 'desktop', 'login', '', '', '',
+                request=SimpleNamespace(headers={'user-agent': 'Mozilla/5.0 (iPhone) Mobile'}))
+            self.assertEqual(len(result), len(self.event('_submit').outputs))
+            if role == 'developer':
+                self.assertIsNone(result[0])
+                self.assertIn('仅支持电脑端登录', result[6])
+            else:
+                self.assertEqual(result[0]['client_device'], 'mobile')
+            self.assertEqual(self._tab_updates(result), {'运营数据': False, '后台管理': False})
 
     def test_backstage_write_gate_follows_role_table(self):
         """景点资料的写入口卫跟着角色表走，而且**只认库里的账号**。
@@ -535,7 +1015,7 @@ class RequirementsTest(unittest.TestCase):
         inside = self._tab_descendants('用户管理')
         dropdowns = {c['props'].get('label'): c for c in inside if c['type'] == 'dropdown'}
         wanted_choices = [t['label'] for t in (auth.ROLES[k] for k in
-                                               ('developer', 'admin', 'staff', 'user'))]
+                                               ('developer', 'admin', 'staff', 'volunteer', 'user'))]
         for label in ('角色', '新角色'):
             self.assertIn(label, dropdowns, '「用户管理」里少了「%s」下拉' % label)
             self.assertEqual([c[0] for c in dropdowns[label]['props']['choices']],
@@ -544,7 +1024,7 @@ class RequirementsTest(unittest.TestCase):
         # 建账号那条事件真的把「角色」当输入收下了
         add = self.event('_admin_add_user')
         self.assertEqual([getattr(c, 'label', None) for c in add.inputs],
-                         ['用户名', '密码', '电话号码（必填）', '邮箱（必填）', '角色', None])
+                         ['用户名', '密码', '电话号码', '邮箱', '角色', None])
         # 改角色那条事件：输入是「选择用户 + 新角色」，输出固定四项
         event = self.event('_admin_set_role')
         self.assertEqual([getattr(c, 'label', None) for c in event.inputs], ['选择用户', '新角色', None])
@@ -633,12 +1113,13 @@ class RequirementsTest(unittest.TestCase):
         # 2026-10-09「游客反馈」里嵌了「全站评价 + 景点评论」两个子页签，扁平顺序的
         # tabs[:5] 从此不再等于五个顶层页签，改走 layout 树。
         top=self._tabs_with('AI 数字导游')
-        self.assertEqual(top[:6],['AI 数字导游','景区地图','游览偏好','游客评论区','工作反馈','运营数据'])
-        self.assertIn('后台管理',top)
+        self.assertEqual(top[:6],['AI 数字导游','景区地图','游览偏好','游客评论区','运营数据','后台管理'])
+        self.assertEqual(top[-2:], ['工作反馈', '景区管理中心'])
         self.assertEqual(self._tabs_with('景区评价'),['景区评价','景点评论'])
         from src.utils.public_reviews import publish_review, public_feedback_page
         store.save_feedback('private',3,'old private comment')
-        publish_review(auth.login('fixture','test1234')[2],5,'<script>test</script>')
+        with patch('src.utils.review_moderation.classify_comment', return_value='正常'):
+            publish_review(auth.login('fixture','test1234')[2],5,'<script>test</script>')
         rendered=public_feedback_page()[0]
         self.assertIn('&lt;script&gt;',rendered)
         self.assertNotIn('<script>',rendered)
@@ -678,7 +1159,7 @@ class RequirementsTest(unittest.TestCase):
         return [by_id[i] for i in ids]
 
     def test_spot_summary_excludes_guide_usage_feedback(self):
-        """景点评分仅来自评论区，数字人使用建议独立保存。"""
+        """景点评分仅来自评论区，数字人产品建议独立保存。"""
         spot='测试汇总景点'
         store.save_feedback('',5,'很好',username='fixture',public=True,spot=spot)
         lid=store.log_chat('问','答',spot=spot)
@@ -739,8 +1220,102 @@ class RequirementsTest(unittest.TestCase):
         self.assertIn('visitor-spot-summary',elem_ids('景点评论'))
         self.assertNotIn('visitor-spot-summary',elem_ids('景区评价'))
 
+    def test_spot_summary_precedes_comment_list_after_picker(self):
+        inside = self._tab_descendants('景点评论')
+        picker = next(i for i,c in enumerate(inside) if c['props'].get('elem_id') == 'visitor-spot-pick')
+        summary = next(i for i,c in enumerate(inside) if c['props'].get('elem_id') == 'visitor-spot-summary')
+        first_comment = next(i for i,c in enumerate(inside) if 'feedback-comment' in (c['props'].get('elem_classes') or []))
+        self.assertLess(picker, summary)
+        self.assertLess(summary, first_comment)
+
+    def test_comment_cards_omit_reply_hint_and_keep_discussion_events(self):
+        renderers = [e for e in self.demo.fns.values() if e.fn is not None
+                     and e.fn.__name__ == 'render' and e.fn.__code__.co_filename.endswith('review_discussion.py')]
+        renderers = list({e.fn: e for e in renderers}.values())
+        self.assertEqual(len(renderers), 2)
+        row = dict(id='sample', username='fixture', timestamp='2026-10-14 09:00:00',
+                   rating=5, comment='用户评论正文', replies=[{'comment':'已有回复'}], votes={})
+        for event in renderers:
+            result = event.fn([row], {'username':'fixture'})
+            self.assertEqual(len(result), len(event.outputs))
+            self.assertIn('用户评论正文', result[2]['value'])
+            self.assertNotIn('条回复', result[2]['value'])
+            self.assertNotIn('点击查看', result[2]['value'])
+        details = [e for e in self.demo.fns.values() if e.fn is not None and e.fn.__name__ == 'open_detail']
+        self.assertEqual(len(details), 20, '每条评论都有独立的展开或收起事件')
+        reply_openers = [e for e in self.demo.fns.values() if e.fn is not None and e.fn.__name__ == 'open_reply']
+        self.assertEqual(len(reply_openers), 0, '回复通过点击评论展开，不再提供单独的回复按钮')
+        self.assertFalse(any(c['type'] == 'button' and c['props'].get('value') == '💬'
+                             for c in self.demo.config['components']))
+
+    def test_inline_comment_reply_toggle_and_target_isolation(self):
+        from src.utils import review_discussion as review
+        user = auth.login('fixture', 'test1234')[2]
+        first = store.save_feedback('', 5, '父评论A的独立正文', username='fixture', public=True)
+        second = store.save_feedback('', 4, '父评论B的独立正文', username='fixture', public=True)
+        store.reply_feedback(first, 'fixture', '已有的内联回复')
+        opener = next(e for e in self.demo.fns.values() if e.fn is not None and e.fn.__name__ == 'open_detail')
+        opened = opener.fn(first, False)
+        self.assertTrue(opened[0])
+        self.assertTrue(opened[1]['visible'])
+        self.assertIn('已有的内联回复', opened[2])
+        self.assertNotIn('父评论A的独立正文', opened[2])
+        closed = opener.fn(first, True)
+        self.assertFalse(closed[0])
+        self.assertFalse(closed[1]['visible'])
+        self.assertTrue(opener.fn(first, False)[1]['visible'])
+        renderer = next(e for e in self.demo.fns.values() if e.fn is not None and e.fn.__name__ == 'render' and e.fn.__code__.co_filename.endswith('review_discussion.py'))
+        record = store.get_feedback_detail(first)
+        initial = renderer.fn([record], user)
+        self.assertFalse(initial[5])
+        self.assertFalse(initial[6]['visible'])
+        refreshed = renderer.fn([record], user, first, True)
+        self.assertTrue(refreshed[5])
+        self.assertIn('已有的内联回复', refreshed[7])
+        self.assertNotIn('value', refreshed[8], '刷新同一条评论不能清掉草稿')
+        paged = renderer.fn([store.get_feedback_detail(second)], user, first, True)
+        self.assertFalse(paged[5])
+        self.assertEqual(paged[8], '')
+        sender = next(e for e in self.demo.fns.values() if e.fn is not None and e.fn.__name__ == 'submit' and e.fn.__code__.co_filename.endswith('review_discussion.py'))
+        result = sender.fn(first, user, '内联回复发布验证', {'page': 1})
+        self.assertEqual(len(result), len(sender.outputs))
+        self.assertIn('回复已发布', result[2])
+        self.assertEqual(store.get_feedback_detail(first)['replies'][-1]['comment'], '内联回复发布验证')
+        self.assertEqual(store.get_feedback_detail(second).get('replies', []), [])
+        # 每个输入框都属于当前评论的折叠区，不存在列表底部的共享输入框。
+        by_id = {c['id']: c for c in self.demo.config['components']}
+        found = []
+        def walk(node, in_thread=False, in_discussion=False):
+            component = by_id.get(node.get('id'), {})
+            classes = component.get('props', {}).get('elem_classes') or []
+            in_thread = in_thread or 'feedback-thread' in classes
+            in_discussion = in_discussion or 'feedback-inline-discussion' in classes
+            if 'feedback-inline-input' in classes:
+                self.assertTrue(in_thread and in_discussion)
+                found.append(node['id'])
+            for child in node.get('children', []):
+                walk(child, in_thread, in_discussion)
+        walk(self.demo.config['layout'])
+        self.assertEqual(len(found), 20)
+
+    def test_all_management_tables_keep_a_bounded_readonly_viewport(self):
+        tables = [c for c in self.demo.config['components'] if c['type'] == 'dataframe']
+        editor = [c for c in tables if c['props'].get('elem_id') in
+                  ('route-admin-stops', 'center-route-admin-stops')]
+        self.assertEqual(len(editor), 2)
+        for table in editor:
+            self.assertTrue(table['props']['interactive'])
+            self.assertEqual(table['props']['height'], 360)
+        tables = [c for c in tables if c not in editor]
+        # 六处记录表格保持只读；路线站点表单允许编辑。
+        self.assertEqual(len(tables), 6)
+        for table in tables:
+            self.assertFalse(table['props']['interactive'])
+            self.assertEqual(table['props']['height'], 360)
+            self.assertIn('stable-dataframe', table['props']['elem_classes'])
+
     def test_spot_summary_events_and_arity(self):
-        """四个刷新口都在，且三个整块刷新事件的元数**一件没动**。
+        """汇总增加活动推送入口，既有整块刷新事件的输出契约保持不变。
 
         汇总走 .then 自成一条一进一出的事件，正是为了不改那些元数 ——
         本项目多一件是静默丢弃/错位，少一件才报错，所以这里两句都要钉。
@@ -748,7 +1323,10 @@ class RequirementsTest(unittest.TestCase):
         from src.utils.review_discussion import spot_summary_html
         events=[e for e in self.demo.fns.values()
                 if e.fn is not None and e.fn.__name__=='refresh_spot_summary']
-        self.assertEqual(len(events),4,'汇总刷新口应有 4 个：切景点 + 发表 + 两条 select')
+        self.assertEqual(len(events),5,'汇总刷新口应有 5 个：切景点 + 发表 + 两条 select + 活动通知')
+        activity = [event for event in events if event.targets[0][1] == 'input']
+        self.assertEqual(len(activity), 1)
+        self.assertEqual(self.demo.blocks[activity[0].targets[0][0]].elem_id, 'review-activity-signal')
         for event in events:
             self.assertEqual([getattr(c,'elem_id',None) for c in event.outputs],
                              ['visitor-spot-summary'])
@@ -841,7 +1419,7 @@ class RequirementsTest(unittest.TestCase):
         for event in events:
             self.assertEqual(len(event.inputs), 9)
             self.assertEqual(event.inputs[-2].elem_id, 'route-signal')
-            self.assertEqual(event.inputs[-1].label, '讲解语言（文字与语音）')
+            self.assertEqual(event.inputs[-1].label, '讲解语言')
 
     def test_center_load_lists_only_own_persisted_records(self):
         from src.utils import personal_home as home
@@ -879,7 +1457,7 @@ class RequirementsTest(unittest.TestCase):
             for device in ('desktop', 'mobile'):
                 result = event.fn(name, 'test1234', device, 'login', '', '', '')
                 self.assertEqual(len(result), len(event.outputs))
-                self.assertEqual(result[work_index]['visible'], role != 'user')
+                self.assertEqual(result[work_index]['visible'], role != 'user' and not (role == 'developer' and device == 'mobile'))
         logout = self.event('handle_logout')
         self.assertEqual(len(logout.fn()), len(logout.outputs))
         self.assertFalse(logout.fn()[work_index]['visible'])
@@ -892,7 +1470,7 @@ class RequirementsTest(unittest.TestCase):
             users[role] = auth.login(name, 'test1234')[2]
         from src.utils import work_feedback as work
         submit = self.event('submit_ticket')
-        result = submit.fn(users['staff'], '定位按钮体验', '使用体验', '希望增加清晰说明。', '全部')
+        result = submit.fn(users['staff'], '定位按钮体验', '使用体验', '希望增加清晰说明。', '全部', users['developer']['id'])
         self.assertEqual(len(result), len(submit.outputs))
         self.assertIn('已提交', result[0])
         ticket_id = work.list_tickets(users['staff'])[0]['id']
@@ -906,9 +1484,119 @@ class RequirementsTest(unittest.TestCase):
         self.assertEqual(len(out), len(reply.outputs))
         self.assertEqual(work.get_ticket(users['developer'], ticket_id)['messages'][-1]['content'], '感谢处理。')
 
+    def test_work_combined_query_selection_and_clear_contracts(self):
+        users = {}
+        for index, role in enumerate(('staff', 'developer')):
+            name = 'query_test_' + role
+            auth.register(name, 'test1234', role=role, phone=str(13800130000 + index), email=name + '@example.com')
+            users[role] = auth.login(name, 'test1234')[2]
+        from src.utils import work_feedback as work
+        ticket = work.create_ticket(users['staff'], '详情筛选测试', '使用体验', '完整反馈正文', users['developer']['id'])
+        query = self.event('workspace')
+        result = query.fn(users['developer'], '未接收', ticket, '使用体验', '全部时间', users['staff']['username'])
+        self.assertEqual(len(result), len(query.outputs))
+        self.assertEqual([r['id'] for r in result[3]], [ticket])
+        self.assertIn('完整反馈正文', result[6])
+        open_event = self.event('open_ticket')
+        detail = open_event.fn(users['developer'], ticket)
+        self.assertEqual(len(detail), len(open_event.outputs))
+        self.assertTrue(detail[0]['visible'])
+        self.assertIn('完整反馈正文', detail[1])
+        self.assertTrue(detail[5]['interactive'])
+        self.assertFalse(detail[6]['interactive'])
+        excluded = query.fn(users['developer'], '已处理', ticket)
+        self.assertIsNone(excluded[4]['value'])
+        self.assertFalse(excluded[5]['visible'])
+        self.assertEqual(excluded[6], '')
+        invalid_date = query.fn(users['developer'], '全部', ticket, '全部', '自定义时间', '全部', 'bad', '')
+        self.assertEqual(len(invalid_date), len(query.outputs))
+        self.assertIn('YYYY-MM-DD', invalid_date[2])
+        self.assertFalse(invalid_date[5]['visible'])
+        # 被指向开发者的反馈，其他账号不能通过详情入口读取。
+        visitor = auth.login('fixture', 'test1234')[2]
+        denied = open_event.fn(visitor, ticket)
+        self.assertFalse(denied[0]['visible'])
+        self.assertEqual(denied[1], '')
+        reset = self.event('reset_workspace')
+        self.assertEqual(len(reset.fn(users['staff'])), len(reset.outputs))
+        self.assertFalse(reset.fn(users['staff'])[9]['visible'])
+        row_event = self.event('select_work_card')
+        chosen = row_event.fn(users['developer'], ticket, [ticket])
+        self.assertEqual(chosen['value'], ticket)
+
+    def test_admin_log_images_expand_only_for_image_cells_and_clear_on_query(self):
+        admin = auth.login('admin', 'admin123')[2]
+        gallery = self.event('_admin_log_gallery')
+        image = Path(self.temp.name) / 'log-image.png'
+        image.write_bytes(b'fixture')
+        state = dict(offset=20, logs=[dict(images=[str(image)]), dict(images=[])])
+        for index in ([0, 2], [1, 3], [9, 3]):
+            hidden = gallery.fn(state, admin, SimpleNamespace(index=index))
+            self.assertFalse(hidden['visible'])
+            self.assertIsNone(hidden['value'])
+        # Virtualized rows report a local row index; use the displayed record number.
+        shown = gallery.fn(state, admin, SimpleNamespace(index=[8, 3], row_value=[21]))
+        self.assertTrue(shown['visible'])
+        self.assertEqual(shown['value'], [str(image)])
+        self.assertEqual(shown['selected_index'], 0)
+        refreshed = self.event('_admin_log_query').fn(None, admin)
+        self.assertFalse(refreshed[-1]['visible'])
+        self.assertIsNone(refreshed[-1]['value'])
+        component = next(c for c in self.demo.config['components']
+                         if c['props'].get('elem_id') == 'admin-log-gallery')
+        self.assertFalse(component['props']['visible'])
+        self.assertEqual(component['props']['object_fit'], 'contain')
+
+    def test_admin_record_edit_delete_callbacks_and_all_time_queries(self):
+        from src.utils import admin_records as records
+        admin = auth.login('admin', 'admin123')[2]
+        visitor = auth.login('fixture', 'test1234')[2]
+        chat = store.log_chat('后台编辑验证问题', '后台编辑验证回复', username='fixture', user_id=visitor['id'])
+        suggestion = store.save_feedback(chat, 4, '后台产品建议维护验证', username='fixture')
+        chat_query = self.event('_admin_log_query')
+        with self.assertRaises(PermissionError): chat_query.fn(7, visitor)
+        logs = chat_query.fn(0, admin)
+        self.assertEqual(logs[3]['days'], 0)
+        original = records.get_record(admin, 'chat', chat)
+        save = self.event('save_chat')
+        result = save.fn(admin, chat, records.revision(original), logs[3], '修改后的完整提问', '修改后的完整回答', 'ok', '')
+        self.assertEqual(len(result), len(save.outputs))
+        self.assertIn('保存修改', result[0])
+        updated = records.get_record(admin, 'chat', chat)
+        self.assertEqual(updated['assistant_reply'], '修改后的完整回答')
+        picker = next(e for e in self.demo.fns.values() if e.fn is not None and e.fn.__name__ == 'refresh_choices' and e.outputs[0].elem_id == 'admin-chat-select')
+        refreshed = picker.fn(admin, result[4], chat)
+        self.assertEqual(refreshed[0]['value'], chat)
+        self.assertTrue(refreshed[1]['visible'])
+        self.assertIn('修改后的完整回答', refreshed[5])
+        row_picker = next(e for e in self.demo.fns.values() if e.fn is not None and e.fn.__name__ == 'pick_record' and e.outputs[0].elem_id == 'admin-chat-select')
+        sorted_state = dict(logs=[dict(id='first'), dict(id=chat)], offset=15)
+        picked = row_picker.fn(admin, sorted_state, SimpleNamespace(index=(0, 2), row_value=[17, 'sorted row']))
+        self.assertEqual(picked['value'], chat)
+        remove = self.event('delete_chat')
+        result = remove.fn(admin, chat, records.revision(updated), result[4])
+        self.assertEqual(len(result), len(remove.outputs))
+        self.assertIn('删除', result[0])
+        self.assertFalse(any(r['id'] == chat for r in result[4]['logs']))
+        self.assertEqual(picker.fn(admin, result[4], chat)[0]['value'], '')
+        feedback_query = self.event('_fb_refresh')
+        state = feedback_query.fn(admin, 0)[3]
+        self.assertEqual(state['days'], 0)
+        row = records.get_record(admin, 'feedback', suggestion)
+        save = self.event('save_suggestion')
+        result = save.fn(admin, suggestion, records.revision(row), state, 2, '完整修改后的产品建议')
+        self.assertEqual(len(result), len(save.outputs))
+        self.assertEqual(records.get_record(admin, 'feedback', suggestion)['rating'], 2)
+        row = records.get_record(admin, 'feedback', suggestion)
+        remove = self.event('delete_suggestion')
+        result = remove.fn(admin, suggestion, records.revision(row), result[4])
+        self.assertEqual(len(result), len(remove.outputs))
+        self.assertIn('删除', result[0])
+        self.assertFalse(any(r['id'] == suggestion for r in result[4]['items']))
+
     def test_usage_feedback_callbacks_reject_visitors_reading_internal_data(self):
         user = auth.login('fixture', 'test1234')[2]
-        for name, args in [('_fb_refresh', (user,)), ('_feedback_report', (30, user)),
+        for name, args in [('_fb_refresh', (user,)), ('_analysis_time_refresh', (30, user)),
                            ('_on_admin_tab_select', (user,)), ('_on_ops_tab_select', (None, user))]:
             with self.assertRaises(PermissionError, msg=name):
                 self.event(name).fn(*args)
@@ -931,9 +1619,57 @@ class RequirementsTest(unittest.TestCase):
         self.assertFalse(auth.login('fixture', 'test1234')[0])
         self.assertTrue(auth.change_password('fixture', 'test5678', 'test1234')[0])
 
+
+    def test_product_suggestion_form_is_only_inside_personal_center(self):
+        controls = {c['id']: c for c in self.demo.config['components']}
+        paths = {}
+        def walk(node, ancestors):
+            component = controls.get(node.get('id'), {})
+            elem_id = component.get('props', {}).get('elem_id')
+            if elem_id:
+                paths[elem_id] = ancestors
+            for child in node.get('children', []):
+                walk(child, ancestors + ([elem_id] if elem_id else []))
+        walk(self.demo.config['layout'], [])
+        for key in ('personal-product-suggestion', 'product-suggestion-rating',
+                    'product-suggestion-comment', 'product-suggestion-submit', 'product-suggestion-result'):
+            self.assertIn('personal-home', paths[key])
+            self.assertNotIn('main-tabs', paths[key])
+        self.assertNotIn('guide-feedback', paths)
+        for component in controls.values():
+            for key in ('label', 'value', 'info', 'placeholder'):
+                self.assertNotIn('使用' + '建议', str(component.get('props', {}).get(key, '')))
+        clear = next(e for e in self.demo.fns.values() if e.fn and
+                     [getattr(o, 'elem_id', None) for o in e.outputs] ==
+                     ['personal-product-suggestion', 'product-suggestion-rating',
+                      'product-suggestion-comment', 'product-suggestion-result'])
+        reset = clear.fn()
+        self.assertEqual(reset[1:], (None, '', ''))
+        self.assertFalse(reset[0]['open'])
+
+    def test_product_suggestion_submission_refreshes_own_records(self):
+        from src.utils import personal_home as home
+        user = auth.login('fixture', 'test1234')[2]
+        marker = '个人中心产品建议测试：希望增加字体大小设置。'
+        event = self.event('submit_feedback')
+        saved = event.fn(4, marker, user)
+        self.assertEqual(len(saved), len(event.outputs))
+        self.assertIn('感谢您的产品建议', saved[0])
+        self.assertEqual([o.elem_id for o in event.outputs],
+                         ['product-suggestion-result', 'product-suggestion-rating', 'product-suggestion-comment'])
+        refresh = self.event('refresh_product_suggestions')
+        result = refresh.fn(user)
+        self.assertEqual(len(result), len(refresh.outputs))
+        self.assertIn(marker[:45], str(result[0]))
+        owned = next(r for r in home.feedback_records(user) if r.get('comment') == marker)
+        self.assertEqual(owned['category'], '产品建议')
+        self.assertFalse(owned['public'])
+        self.assertIn('产品建议', home.feedback_detail(user, owned['record_key']))
+        self.assertFalse(any(r.get('comment') == marker for r in store.get_public_feedback()))
+
     def test_digital_guide_suggestion_is_saved_privately(self):
         user = auth.login('fixture', 'test1234')[2]
-        marker = '使用建议验证：不能公开出现在评论区。'
+        marker = '产品建议验证：不能公开出现在评论区。'
         result = self.app.submit_feedback(2, marker, user)
         self.assertIn('感谢', result[0])
         self.assertTrue(any(r.get('comment') == marker and not r.get('public') for r in store._load_json('feedback.json')))
@@ -949,6 +1685,113 @@ class RequirementsTest(unittest.TestCase):
                 self.event(name).fn(*args)
         self.assertEqual(auth._load()['fixture']['role'], 'user')
         self.assertNotIn('illegal_dev', auth._load())
+
+    def test_comment_moderation_callbacks_and_authorization(self):
+        from src.utils import review_moderation as moderation
+        auth.register('moderation_user', 'test1234', phone='13800000871', email='moderation_user@example.com')
+        auth.register('moderation_admin', 'test1234', role='admin', phone='13800000872', email='moderation_admin@example.com')
+        visitor = auth.login('moderation_user', 'test1234')[2]
+        admin = auth.login('moderation_admin', 'test1234')[2]
+        request = SimpleNamespace(client=SimpleNamespace(host='203.0.113.44'))
+        fake_llm = SimpleNamespace(test=lambda **kwargs: '广告导流')
+        publish = self.event('publish_and_refresh')
+        self.assertEqual(len(publish.inputs), 3)  # request 由 Gradio 注入，不是浏览器自报 IP 输入框。
+        with patch.object(self.app, 'LLM_INSTANCE', fake_llm):
+            result = publish.fn(visitor, 4, '天王殿附近的服务体验需要改善。', request)
+        self.assertEqual(len(result), len(publish.outputs))
+        self.assertEqual(result[0], moderation.PENDING_MESSAGE)
+        record = next(r for r in moderation.list_records(admin) if r['username'] == 'moderation_user')
+        self.assertEqual(record['ip'], '203.0.113.44')
+        self.assertIsNone(store.get_feedback_detail(record['id']))
+        load = self.event('moderation_load')
+        shown = load.fn(admin, '待审核', 1, record['id'])
+        self.assertEqual(len(shown), len(load.outputs))
+        self.assertTrue(shown[0]['visible'])
+        self.assertIn(record['id'], str(shown[2]))
+        for name, expected in [('moderation_approve', 'approved'), ('moderation_delete', 'deleted')]:
+            event = self.event(name)
+            result = event.fn(admin, record['id'], '待审核', 1)
+            self.assertEqual(len(result), len(event.outputs))
+            self.assertEqual(moderation.get_record(admin, record['id'])['status'], expected)
+        result = self.event('moderation_ban').fn(admin, record['id'], '全部', 1)
+        self.assertIn('封禁', result[0])
+        self.assertFalse(auth.login('moderation_user', 'test1234')[0])
+        for name in ('fixture', 'moderation_admin'):
+            user = auth.login(name, 'test1234')[2]
+            if name == 'moderation_admin':
+                users = auth._load()
+                users[name]['role'] = 'staff'
+                auth._save(users)  # 会话仍声称 admin，服务端要以实时账号为准。
+            cleared = load.fn(user, '全部', 1, record['id'])
+            self.assertFalse(cleared[0]['visible'])
+            self.assertEqual(cleared[2], [])
+            self.assertEqual(cleared[4], '')
+            reset = self.event('moderation_reset')
+            self.assertEqual(len(reset.fn(user)), len(reset.outputs))
+
+    def test_comment_moderation_is_an_independent_admin_tab(self):
+        admin_ids = {c['props'].get('elem_id') for c in self._tab_descendants('游客评论审核')}
+        suggestion_ids = {c['props'].get('elem_id') for c in self._tab_descendants('产品建议记录')}
+        work_ids = {c['props'].get('elem_id') for c in self._tab_descendants('工作反馈')}
+        self.assertIn('comment-moderation-panel', admin_ids)
+        self.assertNotIn('comment-moderation-panel', suggestion_ids)
+        self.assertNotIn('comment-moderation-panel', work_ids)
+        self.assertIn('comment-moderation-approve', admin_ids)
+        self.assertIn('comment-moderation-delete', admin_ids)
+        self.assertIn('comment-moderation-ban', admin_ids)
+        self.assertIn('comment-new-submit', admin_ids)
+        self.assertIn('comment-edit-save', admin_ids)
+
+    def test_spot_publication_injects_shared_model_and_request_without_changing_outputs(self):
+        from src.utils import review_moderation as moderation
+        auth.register('spot_moderation_user', 'test1234', phone='13800000873', email='spot_moderation_user@example.com')
+        user = auth.login('spot_moderation_user', 'test1234')[2]
+        request = SimpleNamespace(client=SimpleNamespace(host='203.0.113.45'))
+        calls = []
+        def classify(**kwargs):
+            calls.append(kwargs)
+            return '正常'
+        event = self.event('publish_spot_and_refresh')
+        self.assertEqual(len(event.inputs), 4)
+        with patch.object(self.app, 'LLM_INSTANCE', SimpleNamespace(test=classify)):
+            result = event.fn(user, 5, '天王殿的建筑很有特色，参观环境安静。', '天王殿', request)
+        self.assertEqual(len(result), len(event.outputs))
+        self.assertIn('评论已发布', result[0])
+        payload = __import__('json').loads(calls[0]['messages'][0]['content'])
+        self.assertEqual(payload['spot'], '天王殿')
+        record = next(r for r in moderation.list_records(self._moderation_test_admin(), '全部')
+                      if r['username'] == 'spot_moderation_user')
+        self.assertEqual(record['ip'], '203.0.113.45')
+
+    def _moderation_test_admin(self):
+        auth.register('moderation_reader', 'test1234', role='admin', phone='13800000874', email='moderation_reader@example.com')
+        return auth.login('moderation_reader', 'test1234')[2]
+
+    def test_comment_management_callbacks_cover_legacy_crud(self):
+        from src.utils import review_management as management
+        auth.register('comment_crud_manager', 'test1234', role='admin', phone='13800000875', email='comment_crud_manager@example.com')
+        admin = auth.login('comment_crud_manager', 'test1234')[2]
+        legacy = store.save_feedback('', 4, '后台管理历史评论验证', username='fixture', public=True)
+        load = self.event('moderation_load')
+        listing = load.fn(admin, '全部', 1, legacy, '全部', '', legacy)
+        self.assertEqual(len(listing), len(load.outputs))
+        self.assertIn(legacy, str(listing[2]))
+        opened = self.event('moderation_open').fn(admin, legacy)
+        self.assertTrue(opened[0]['visible'])
+        self.assertEqual(opened[6], '后台管理历史评论验证')
+        save = self.event('management_save')
+        result = save.fn(admin, legacy, opened[2], 2, '历史评论已经更新', '景点评论', '天王殿', '全部', 1)
+        self.assertEqual(len(result), len(save.outputs))
+        self.assertEqual(store.get_feedback_detail(legacy)['spot'], '天王殿')
+        create = self.event('management_create')
+        result = create.fn(admin, 5, '后台新增景区评价验证', '景区评价', None)
+        self.assertEqual(len(result), len(create.outputs))
+        created = next(r for r in management.list_reviews(admin) if r['comment'] == '后台新增景区评价验证')
+        self.assertEqual(created['username'], 'comment_crud_manager')
+        delete = self.event('moderation_delete')
+        self.assertEqual(len(delete.fn(admin, legacy, '全部', 1)), len(delete.outputs))
+        self.assertIsNone(store.get_feedback_detail(legacy))
+
 
 if __name__=='__main__':
     if '--serve' in sys.argv:

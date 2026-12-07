@@ -1,0 +1,19 @@
+<view wx:if="{{visible}}" class="shade">
+  <view class="dialog">
+    <view class="heading">隐私保护提示</view>
+    <view>
+      为使用您主动选择的位置、图片或录音功能，请先阅读并同意隐私保护指引。拒绝后仍可浏览景区资料。
+    </view>
+    <view class="link" bindtap="open">阅读隐私保护指引</view>
+    <view class="actions">
+      <button bindtap="decline">暂不同意</button>
+      <button
+        id="privacy-agree"
+        open-type="agreePrivacyAuthorization"
+        bindagreeprivacyauthorization="agree"
+      >
+        同意并继续
+      </button>
+    </view>
+  </view>
+</view>

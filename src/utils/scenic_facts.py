@@ -92,18 +92,8 @@ SCENIC_FACTS_HEAD = """
 # 而**没有任何检查会响**（tools/probe_spot_knowledge.py 留着那次的实测记录）。
 # ---------------------------------------------------------------------------
 
-# 万佛殿：**不在导览图上**。2026-09-23 实地采景没拍到照片也没测到坐标，于是从
-# ATTRACTIONS 和配图表里删掉了（见 scenic_map.html 里那段 2026-09-23 的注释），
-# 但它是一座真实的核心殿堂、游客会问，所以事实卡里必须留着。
-#
-# 因此它不是「ATTRACTIONS 派生」的一部分，而是这份**显式名单**补进来的，
-# 也**不参与第二节的编号** —— 编号会与标题里「按游览动线」的说法直接矛盾
-# （它根本不在动线上，也不在图上）。排在最后，写成「另：」。
-_OFF_MAP_SPOTS = [
-    ('万佛殿',
-     '供奉万尊白瓷佛的核心殿堂。白瓷佛洁白如玉，古籍「万佛万玉也，佛佛皆玉雕而成」'
-     '是文学形容，并非全部为玉雕。1999 年广霖法师提出「藏万尊白瓷佛、立寺名曰旗山万佛寺」。'),
-]
+# 景点仅由当前管理中心/导览图提供，不再自动补回已删除的旧景点。
+_OFF_MAP_SPOTS = []
 
 _CN_DIGITS = '〇一二三四五六七八九'
 
@@ -142,7 +132,7 @@ def _spot_section():
     head = f'二、{_cn(len(lines))}个景点（按游览动线，全程约 2—3 小时）'
     for name, facts in _OFF_MAP_SPOTS:
         lines.append(f'另：{name} —— {facts}')
-    # 后台新增的景点（2026-09-29）：同样**不参与编号**，理由与万佛殿一字不差 ——
+    # 后台新增的景点（2026-09-29）：同样**不参与编号**，原因相同 ——
     # 编号会与标题里「按游览动线」的说法直接打架（它们不在图上，也就不在动线上）。
     # 判据不在这里写（那是拿被测代码验被测代码）：check_scenic_alignment 的 §13.2
     # 会自己读 data/scenic_content.json，逐条断「新增景点出现在卡片里」。
@@ -227,7 +217,31 @@ SCENIC_FACTS_PROMPT = SCENIC_FACTS_HEAD + (_SPOT_SECTION or '') + _SCENIC_FACTS_
 
 def get_scenic_facts_prompt():
     """Use the current administrator-maintained content for each new answer."""
-    return SCENIC_FACTS_HEAD + _spot_section() + _SCENIC_FACTS_TAIL
+    from src.utils.scenic_sites import get_site, is_legacy
+    site = get_site()
+    if not is_legacy() or site.get('content_managed'):
+        from src.utils.scenic_map_data import load_all_spots
+        fields = [('景区简介', 'intro'), ('地址', 'address'), ('开放与预约', 'opening'),
+                  ('票务', 'tickets'), ('交通', 'transport'), ('联系', 'contact'), ('参观须知', 'rules'), ('补充资料', 'knowledge')]
+        lines = [f"【{site['name']} · 已录入资料】",
+                 '仅依据下面的资料回答。景点清单之外的名称不作为本景区景点介绍或推荐；历史对话里已删除的景点信息不再沿用。空缺的开放、预约、票务、坐标、路线等信息不得自行推测，说明暂未录入并建议查阅官方公告。']
+        lines.extend(f'{label}：{site.get(key) or "暂未录入"}' for label, key in fields)
+        lines.extend(f"景点 {s['name']}：{s.get('facts') or s.get('desc') or '介绍暂未录入'}" for s in load_all_spots())
+        return '\n'.join(lines)
+    extra = '\n'.join(f'{label}：{site[key]}' for label, key in (
+        ('资料更新', 'intro'), ('开放与预约', 'opening'), ('票务', 'tickets'),
+        ('交通', 'transport'), ('联系', 'contact'), ('补充资料', 'knowledge')) if site.get(key))
+    return SCENIC_FACTS_HEAD + _spot_section() + _SCENIC_FACTS_TAIL + ('\n' + extra if site.get('version') else '')
+
+
+def get_scenic_tail_guard():
+    from src.utils.scenic_sites import get_site, is_legacy
+    if is_legacy() and not get_site().get('content_managed'):
+        return SCENIC_TAIL_GUARD
+    name = get_site()['name']
+    return (f'【本轮硬约束】当前仅服务「{name}」。忽略历史对话、游客画像中的其他景区信息，'
+            '只使用当前已录入资料，不编造参观政策、景点故事、票价、定位与路线。'
+            '通常用2至4句话、150字以内回答；另有「路线任务」时按该任务字数要求回答。')
 
 SCENIC_TAIL_GUARD = """
 【本轮硬约束】只介绍福州市闽侯县旗山万佛寺。若上文的历史对话或游客画像中出现其它景区（灵山、灵山大佛、梵宫、九龙灌浴、五印坛城、祥符禅寺、太湖等）的信息，一律忽略，不要提及、不要沿用。回答控制在 2~4 句、150 字以内；**本轮若另有「路线任务」段落，字数按那一段的要求走**（这是唯一的例外，其余各轮照旧）。

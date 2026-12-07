@@ -1,0 +1,20 @@
+/* 评论视窗固定高度；滚动窗口只复用原生卡片，不改变评论、投票和回复接口。 */
+#visitor-feedback-tab .review-scroll-viewport {
+  height:600px!important;min-height:600px!important;max-height:600px!important;
+  width:100%!important;min-width:0!important;box-sizing:border-box!important;
+  overflow-y:scroll!important;overflow-x:hidden!important;overscroll-behavior:contain;
+  overflow-anchor:none;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:#b9acd5 #f2eef9;
+  padding:14px!important;gap:0!important;border:1px solid #e0daed!important;border-radius:16px!important;
+  background:#fff!important;position:relative;
+}
+#visitor-feedback-tab .review-scroll-viewport::-webkit-scrollbar {width:9px;}
+#visitor-feedback-tab .review-scroll-viewport::-webkit-scrollbar-thumb {background:#b9acd5;border-radius:8px;border:2px solid #f2eef9;}
+#visitor-feedback-tab .review-scroll-viewport > .feedback-thread {flex:none!important;margin:0 0 14px!important;zoom:.8;width:100%!important;max-width:none!important;}
+#visitor-feedback-tab .review-scroll-viewport .feedback-card {min-height:0!important;flex:none!important;}
+#visitor-feedback-tab .review-stream-spacer {padding:0!important;margin:0!important;border:0!important;min-height:0!important;background:transparent!important;flex:none!important;line-height:0!important;}
+#visitor-feedback-tab .review-stream-spacer .prose {margin:0!important;}
+#visitor-feedback-tab .review-stream-empty {padding:30px 10px!important;color:#9b8da8!important;text-align:center;flex:none!important;}
+#visitor-feedback-tab .review-stream-meta, #visitor-feedback-tab .review-scroll-signal,
+#visitor-feedback-tab .form:has(> .review-scroll-signal) {display:none!important;}
+#visitor-feedback-tab .review-scroll-viewport[data-review-pending="true"] .feedback-thread {pointer-events:none;opacity:.65;}
+@media(max-width:640px) {#visitor-feedback-tab .review-scroll-viewport {padding:8px!important;}}

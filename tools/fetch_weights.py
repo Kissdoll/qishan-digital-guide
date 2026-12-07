@@ -131,7 +131,7 @@ def main():
     for key, name, url, dest_dir, expect, why in picked:
         print(f'{"✅" if results[key] else "❌"} {name}')
     if all(results.values()):
-        print('\n权重已就位，可运行“启动数字导游.bat”验证数字人视频生成。')
+        print('\n权重已就位，可运行“启动器/电脑网页端/启动数字导游.bat”验证数字人视频生成。')
     return 0 if all(results.values()) else 1
 
 

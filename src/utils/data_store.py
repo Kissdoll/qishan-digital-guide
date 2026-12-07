@@ -14,6 +14,8 @@ import uuid
 import re
 from datetime import datetime, date, timedelta
 from threading import RLock
+from src.utils.scenic_sites import scoped_path, active_id
+from src.utils.ratings import normalize_rating, valid_rating, rating_distribution
 
 # 关键词表全项目只有 recommendation.py 那一份，这里不另建
 from src.utils.recommendation import VISITOR_PROFILE_DIMS, match_keywords
@@ -32,7 +34,7 @@ def _ensure_dir():
 
 
 def _load_json(filename):
-    path = os.path.join(DATA_DIR, filename)
+    path = str(scoped_path(os.path.join(DATA_DIR, filename)))
     if not os.path.exists(path):
         return []
     try:
@@ -44,11 +46,15 @@ def _load_json(filename):
 
 def _save_json(filename, data):
     _ensure_dir()
-    path = os.path.join(DATA_DIR, filename)
+    path = str(scoped_path(os.path.join(DATA_DIR, filename)))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with _w_lock:
         with open(path + '.tmp', 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         os.replace(path + '.tmp', path)
+    if filename == 'visitor_reviews.json':
+        from src.utils.review_events import published_data_changed
+        published_data_changed()
 
 
 def _append_json(filename, record):
@@ -114,6 +120,7 @@ def log_chat(user_message: str, assistant_reply: str,
         'username': username or '',
         'user_id': user_id,
         'scenic_name': scenic_name,
+        'scenic_id': active_id(),
         # Frontend history needs the complete conversation; UI summaries truncate separately.
         'user_message': user_message,
         'assistant_reply': assistant_reply,
@@ -151,13 +158,14 @@ def update_chat_log(log_id: str, **fields) -> bool:
     """
     if not log_id:
         return False
-    logs = _load_json('chat_logs.json')
-    for rec in logs:
-        if rec.get('id') == log_id:
-            rec.update(fields)
-            _save_json('chat_logs.json', logs)
-            return True
-    return False
+    with _w_lock:
+        logs = _load_json('chat_logs.json')
+        for rec in logs:
+            if rec.get('id') == log_id:
+                rec.update(fields)
+                _save_json('chat_logs.json', logs)
+                return True
+        return False
 
 
 def backfill_render_ms(log_id: str, render_ms: int) -> bool:
@@ -170,33 +178,42 @@ def backfill_render_ms(log_id: str, render_ms: int) -> bool:
     """
     if not log_id or not render_ms:
         return False
-    logs = _load_json('chat_logs.json')
-    for rec in logs:
-        if rec.get('id') == log_id:
-            rec['render_ms'] = int(render_ms)
-            parts = [rec.get('llm_ms'), rec.get('tts_ms'), rec['render_ms']]
-            if all(isinstance(p, (int, float)) for p in parts):
-                rec['total_ms'] = int(sum(parts))
-            _save_json('chat_logs.json', logs)
-            return True
-    return False
+    with _w_lock:
+        logs = _load_json('chat_logs.json')
+        for rec in logs:
+            if rec.get('id') == log_id:
+                rec['render_ms'] = int(render_ms)
+                parts = [rec.get('llm_ms'), rec.get('tts_ms'), rec['render_ms']]
+                if all(isinstance(p, (int, float)) for p in parts):
+                    rec['total_ms'] = int(sum(parts))
+                _save_json('chat_logs.json', logs)
+                return True
+        return False
 
 
-def count_chat_logs(days: int = 7):
+def count_chat_logs(days: int = 7, *, date_range=None):
     """获取最近 N 天的聊天记录总数"""
     logs = _load_json('chat_logs.json')
-    cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
-    if cutoff:
-        logs = [l for l in logs if l.get('date', '') >= cutoff]
+    if date_range is not None:
+        from src.utils.time_dimension import filter_dates
+        logs = filter_dates(logs, *date_range, field='timestamp')
+    else:
+        cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
+        if cutoff:
+            logs = [l for l in logs if l.get('date', '') >= cutoff]
     return len(logs)
 
 
-def get_chat_logs(days: int = 7, offset: int = 0, count: int = 15):
+def get_chat_logs(days: int = 7, offset: int = 0, count: int = 15, *, date_range=None):
     """获取最近 N 天的聊天记录（分页）"""
     logs = _load_json('chat_logs.json')
-    cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
-    if cutoff:
-        logs = [l for l in logs if l.get('date', '') >= cutoff]
+    if date_range is not None:
+        from src.utils.time_dimension import filter_dates
+        logs = filter_dates(logs, *date_range, field='timestamp')
+    else:
+        cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
+        if cutoff:
+            logs = [l for l in logs if l.get('date', '') >= cutoff]
     # 按时间倒序
     logs.sort(key=lambda x: x.get('timestamp', ''), reverse=True)
     return logs[offset:offset + count]
@@ -256,20 +273,22 @@ def get_chat_stats():
 # 游客反馈
 # ------------------------------------------------------------------
 
-def save_feedback(chat_log_id: str, rating: int, comment: str = '',
-                  username: str = '', public: bool = False, *, spot: str = '', user_id: str = '', scenic_name: str = ''):
+def save_feedback(chat_log_id: str, rating: float, comment: str = '',
+                  username: str = '', public: bool = False, *, spot: str = '', user_id: str = '', scenic_name: str = '',
+                  review_id: str = '', moderation_id: str = '', has_image: bool = False):
     """保存一条反馈。spot 是这条评论针对的景点名，空串表示全站。
 
     设成 keyword-only（那个 *）是为了不动现有三个调用点的位置参数：
     后台使用反馈、public_reviews.publish_review、以及测试。
+    这是内部持久化函数；在线发布统一经过 review_moderation.submit_comment。
+    review_id/moderation_id 由审核服务传入，支持人工复核失败重试时幂等发布。
     """
-    if rating not in (1, 2, 3, 4, 5):
-        raise ValueError('评分必须为 1～5 分')
+    rating = normalize_rating(rating)
     comment = (comment or '').strip()
     if public and (not username or not comment or len(comment) > 500):
         raise ValueError('请登录并填写 1～500 字的评论')
     record = {
-        'id': uuid.uuid4().hex[:8],
+        'id': review_id or uuid.uuid4().hex[:8],
         'chat_log_id': chat_log_id,
         'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'rating': rating,
@@ -277,11 +296,16 @@ def save_feedback(chat_log_id: str, rating: int, comment: str = '',
         'username': username,
         'user_id': user_id,
         'scenic_name': scenic_name,
+        'scenic_id': active_id(),
         'public': public,
         'spot': (spot or '').strip(),
     }
     if public:
         record.update(source='visitor_comment_area', kind='spot' if record['spot'] else 'scenic')
+        if moderation_id:
+            record['moderation_id'] = moderation_id
+        if has_image:
+            record['has_image'] = True
     else:
         record.update(source='guide_usage_suggestion', public=False)
     _append_json('visitor_reviews.json' if public else 'feedback.json', record)
@@ -291,7 +315,7 @@ def save_feedback(chat_log_id: str, rating: int, comment: str = '',
 def get_public_feedback(spot: str = ''):
     """独立评论库：空 spot 只返回景区评价，非空只返回该景点的评论。
 
-    产品使用建议保存在 feedback.json，永不通过这里公开。
+    产品建议保存在 feedback.json，永不通过这里公开。
     """
     items = [item for item in _load_json('visitor_reviews.json')
              if item.get('public') and item.get('source') == 'visitor_comment_area'
@@ -305,14 +329,14 @@ def get_feedback_detail(feedback_id):
 
 
 def get_spot_feedback_summary(spot):
-    """仅汇总游客在该景点评论区发布的评分，使用建议不参与计算。"""
+    """仅汇总游客在该景点评论区发布的评分，产品建议不参与计算。"""
     spot = (spot or '').strip()
     if not spot:
         return None
 
     def _rating(rec):
         r = rec.get('rating')
-        return r if isinstance(r, int) and not isinstance(r, bool) and 1 <= r <= 5 else None
+        return r if valid_rating(r) else None
 
     reviews = get_public_feedback(spot)
     ratings = [r for r in (_rating(f) for f in reviews) if r is not None]
@@ -321,9 +345,8 @@ def get_spot_feedback_summary(spot):
         'total': len(ratings),
         'avg': round(sum(ratings) / len(ratings), 2) if ratings else 0.0,
         'review_count': len(reviews),
-        'rating_count': 0,  # 保留返回契约；使用建议永不计入景点评分。
-        # 形状与 get_feedback_stats() 的 distribution 一致：字符串键 '1'..'5'
-        'distribution': {str(n): ratings.count(n) for n in range(1, 6)},
+        'rating_count': 0,  # 保留返回契约；产品建议永不计入景点评分。
+        'distribution': rating_distribution(ratings),
     }
 
 
@@ -368,36 +391,45 @@ def reply_feedback(feedback_id, username, comment):
         return record
 
 
-def count_feedback(days: int = 30):
+def count_feedback(days: int = 30, *, date_range=None):
     """获取最近 N 天的反馈总数"""
     items = _load_json('feedback.json')
-    cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
-    if cutoff:
-        items = [f for f in items if f.get('timestamp', '')[:10] >= cutoff]
+    if date_range is not None:
+        from src.utils.time_dimension import filter_dates
+        items = filter_dates(items, *date_range, field='timestamp')
+    else:
+        cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
+        if cutoff:
+            items = [f for f in items if f.get('timestamp', '')[:10] >= cutoff]
     return len(items)
 
 
-def get_feedback(days: int = 30, offset: int = 0, count: int = 12):
+def get_feedback(days: int = 30, offset: int = 0, count: int = 12, *, date_range=None):
     """获取最近 N 天的反馈（分页）"""
     items = _load_json('feedback.json')
-    cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
-    if cutoff:
-        items = [f for f in items if f.get('timestamp', '')[:10] >= cutoff]
+    if date_range is not None:
+        from src.utils.time_dimension import filter_dates
+        items = filter_dates(items, *date_range, field='timestamp')
+    else:
+        cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
+        if cutoff:
+            items = [f for f in items if f.get('timestamp', '')[:10] >= cutoff]
     items.sort(key=lambda x: x.get('timestamp', ''), reverse=True)
     return items[offset:offset + count]
 
 
-def get_feedback_stats():
+def get_feedback_stats(*, date_range=None):
     """反馈统计"""
     items = _load_json('feedback.json')
+    if date_range is not None:
+        from src.utils.time_dimension import filter_dates
+        items = filter_dates(items, *date_range, field='timestamp')
     if not items:
         return {'count': 0, 'avg_rating': 0, 'distribution': {}}
 
     ratings = [f['rating'] for f in items]
     avg = sum(ratings) / len(ratings)
-    dist = {}
-    for r in range(1, 6):
-        dist[str(r)] = ratings.count(r)
+    dist = rating_distribution(ratings)
 
     return {
         'count': len(items),
@@ -444,7 +476,7 @@ def get_daily_stats(days: int = 30):
 def clear_all():
     """清空所有数据"""
     for f in ['chat_logs.json', 'feedback.json', 'daily_stats.json']:
-        path = os.path.join(DATA_DIR, f)
+        path = str(scoped_path(os.path.join(DATA_DIR, f)))
         if os.path.exists(path):
             os.remove(path)
 
@@ -459,17 +491,27 @@ def clear_all():
 # 数字也对不上，而且没人能说清哪个对。现已合并为同一份表。
 # ------------------------------------------------------------------
 
-def get_visitor_profile(days: int = 30):
-    """根据对话记录分析游客画像，返回多维度偏好统计"""
+def get_visitor_profile(days: int = 30, *, date_range=None):
+    """根据对话记录分析游客画像，区间包含首尾日；保留旧调用兼容。"""
     logs = _load_json('chat_logs.json')
-    cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
-    if cutoff:
-        logs = [l for l in logs if l.get('date', '') >= cutoff]
+    if date_range is not None:
+        from src.utils.time_dimension import filter_dates
+        # 兼容仅保存 date 字段的旧日志，统计内容仍使用原始记录。
+        logs = filter_dates([dict(row, _profile_date=row.get('timestamp') or row.get('date'))
+                             for row in logs], *date_range, field='_profile_date')
+    else:
+        cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
+        if cutoff:
+            logs = [l for l in logs if l.get('date', '') >= cutoff]
 
     total_users = len(set(l.get('username') for l in logs if l.get('username')))  # 去重估算
 
     results = {}
-    for dim_name, table in VISITOR_PROFILE_DIMS:
+    from src.utils.scenic_sites import is_legacy, managed_content
+    from src.utils.recommendation import current_attraction_keywords
+    dimensions = [(label, current_attraction_keywords() if label == '景点偏好' and (not is_legacy() or managed_content()) else table)
+                  for label, table in VISITOR_PROFILE_DIMS]
+    for dim_name, table in dimensions:
         counts = {}
         for log in logs:
             # match_keywords 返回的是「命中了哪些标签」，所以一条日志里
@@ -555,12 +597,16 @@ _FEEDBACK_ATTRACTIONS = {
 }
 
 
-def get_feedback_analysis(days: int = 30):
+def get_feedback_analysis(days: int = 30, *, date_range=None):
     """汇聚分析反馈数据：趋势 + 评分维度 + 关键词归类"""
     items = _load_json('feedback.json')
-    cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
-    if cutoff:
-        items = [f for f in items if f.get('timestamp', '')[:10] >= cutoff]
+    if date_range is not None:
+        from src.utils.time_dimension import filter_dates
+        items = filter_dates(items, *date_range, field='timestamp')
+    else:
+        cutoff = str(date.today() - timedelta(days=days)) if days > 0 else None
+        if cutoff:
+            items = [f for f in items if f.get('timestamp', '')[:10] >= cutoff]
 
     if not items:
         return {
@@ -579,9 +625,7 @@ def get_feedback_analysis(days: int = 30):
     # 评分统计
     ratings = [f['rating'] for f in items]
     avg = round(sum(ratings) / len(ratings), 2)
-    dist = {}
-    for r in range(1, 6):
-        dist[str(r)] = ratings.count(r)
+    dist = rating_distribution(ratings)
 
     # 每日趋势
     by_date = {}
@@ -617,7 +661,10 @@ def get_feedback_analysis(days: int = 30):
 
     # 景点关联
     attr_hits = {}
-    for attr, keywords in _FEEDBACK_ATTRACTIONS.items():
+    from src.utils.scenic_sites import is_legacy, managed_content
+    from src.utils.recommendation import current_attraction_keywords
+    attractions = _FEEDBACK_ATTRACTIONS if is_legacy() and not managed_content() else current_attraction_keywords()
+    for attr, keywords in attractions.items():
         count = 0
         for f in items:
             comment = f.get('comment', '')

@@ -63,7 +63,7 @@ class ExperienceTests(unittest.TestCase):
         order=['gr.TabItem("运营数据"','gr.TabItem("景点分时热度"',
                'gr.TabItem("用户画像"','gr.TabItem("后台管理"',
                'gr.TabItem("景点图片与介绍"','gr.TabItem("对话记录"',
-               'gr.TabItem("使用建议记录"']
+               'gr.TabItem("产品建议记录"']
         positions=[src.index(mark) for mark in order]
         self.assertEqual(positions,sorted(positions),
                          '后台两个板块的页签顺序变了：%s'%order)

@@ -1,0 +1,13 @@
+{
+  "account_limit": 3,
+  "ip_limit": 10,
+  "window_seconds": 60,
+  "duplicate_window_seconds": 86400,
+  "minimum_meaningful_characters": 2,
+  "similarity_threshold": 0.9,
+  "sensitive_words": {
+    "广告导流": ["刷单返佣", "代开发票", "加群赚钱", "兼职日结", "免费领红包"],
+    "辱骂/歧视": ["傻逼", "煞笔", "死全家", "支那人", "黑鬼"],
+    "涉政涉黄涉暴": ["色情直播", "裸聊", "约炮", "卖淫", "出售枪支", "制作炸弹", "恐怖袭击招募", "暴力推翻政府"]
+  }
+}

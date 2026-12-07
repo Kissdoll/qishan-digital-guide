@@ -1,0 +1,40 @@
+<demo-banner />
+<view class="page">
+  <view class="title">选择你的游览方式</view>
+  <view class="muted">
+    {{offline ? '浏览从网页端同步的景区路线资料' :
+    '路线资料与网页管理中心同步'}}
+  </view>
+  <view wx:if="{{error}}" class="error">{{error}}</view>
+  <view wx:if="{{!routes.length}}" class="empty">当前景区尚未发布游览路线</view>
+  <view
+    wx:for="{{routes}}"
+    wx:key="id"
+    class="card"
+    data-index="{{index}}"
+    bindtap="select"
+  >
+    <view class="section-title">{{item.name}}</view>
+    <view class="pill">
+      约{{item.hours}}小时 · {{item.stops.length}}站 · {{item.target}}
+    </view>
+    <view class="spaced">{{item.intro}}</view>
+  </view>
+  <view wx:if="{{selected}}" class="card">
+    <view class="section-title">{{selected.name}}</view>
+    <view class="muted">{{selected.advice}}</view>
+    <view wx:for="{{selected.stops}}" wx:key="spot" class="stop">
+      <view class="row between">
+        <text>{{index+1}}. {{item.spot}}</text>
+        <text class="link" data-spot="{{item.spot}}" bindtap="map">
+          在地图查看
+        </text>
+      </view>
+      <view class="muted small">{{item.tip}}</view>
+    </view>
+    <button class="primary full" bindtap="save">设为我的默认游览偏好</button>
+    <view class="small muted spaced">
+      路线展示为既定景点顺序，不表示已计算道路导航。现场开放区域与指示牌优先。
+    </view>
+  </view>
+</view>

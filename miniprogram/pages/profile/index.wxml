@@ -1,0 +1,102 @@
+<demo-banner />
+<view class="page">
+  <view class="title">个人中心</view>
+  <view wx:if="{{error}}" class="error">{{error}}</view>
+  <view class="card profile-hero">
+    <image class="profile-art" src="/assets/header.jpg" mode="aspectFill" />
+    <view class="profile-shade" />
+    <view class="section-title">
+      {{user ? user.nickname : '欢迎来到数字导游'}}
+    </view>
+    <view class="profile-subtitle">收藏旅途里的故事，发现下一处风景</view>
+    <view class="muted" wx:if="{{user && (user.phone || user.email)}}">{{user.phone}} {{user.email}}</view>
+    <button wx:if="{{!user}}" class="primary spaced" bindtap="login">登录 / 注册</button>
+    <view wx:if="{{user}}" class="row spaced">
+      <view class="pill">我的讲解 {{user.history_count}}条</view>
+      <view class="pill">我的反馈 {{user.feedback_count}}条</view>
+    </view>
+  </view>
+  <view class="card menu">
+    <button bindtap="account">昵称与密码设置</button>
+    <button data-kind="history" bindtap="records">我的讲解记录</button>
+    <button data-kind="feedback" bindtap="records">我的反馈</button>
+    <button bindtap="routes">游览路线</button>
+    <button bindtap="preferences">讲解偏好设置</button>
+    <button bindtap="feedback">提交产品建议</button>
+    <button bindtap="privacy">隐私说明</button>
+  </view>
+  <view wx:if="{{showFeedback}}" class="card">
+    <view class="section-title">产品体验评分</view>
+    <star-rating value="{{rating}}" bindchange="score" />
+    <textarea
+      class="field spaced"
+      maxlength="500"
+      value="{{comment}}"
+      bindinput="input"
+      placeholder="说说您希望改进的功能（可选）"
+    />
+    <button
+      class="primary full spaced"
+      bindtap="submit"
+      loading="{{busy}}"
+      disabled="{{busy}}"
+    >
+      提交产品建议
+    </button>
+    <view class="muted small spaced">
+      仅供内部查看，景点评价请在游客评论区发布。
+    </view>
+  </view>
+  <view wx:if="{{showPreferences}}" class="card">
+    <view class="section-title">讲解偏好设置</view>
+    <view class="label">讲解形象配置</view>
+    <picker
+      range="{{avatars}}"
+      value="{{avatarIndex}}"
+      data-field="avatar"
+      bindchange="pick"
+    >
+      <view class="field">{{settings.avatar}} ▾</view>
+    </picker>
+    <view class="label">语言</view>
+    <picker
+      range="{{languages}}"
+      range-key="label"
+      value="{{languageIndex}}"
+      data-field="language"
+      bindchange="pick"
+    >
+      <view class="field">{{languages[languageIndex].label}} ▾</view>
+    </picker>
+    <view class="label">音色</view>
+    <picker
+      range="{{voices}}"
+      range-key="label"
+      value="{{voiceIndex}}"
+      data-field="voice"
+      bindchange="pick"
+    >
+      <view class="field">{{voices[voiceIndex].label}} ▾</view>
+    </picker>
+    <view class="label">默认游览路线</view>
+    <picker
+      range="{{routes}}"
+      range-key="name"
+      value="{{routeIndex}}"
+      data-field="route"
+      bindchange="pick"
+    >
+      <view class="field">{{routes[routeIndex].name}} ▾</view>
+    </picker>
+    <view class="muted small spaced">
+      语言与音色用于小程序问答及朗读。实时数字人画面本版尚未移植，形象配置仍与网页共享。
+    </view>
+    <button class="primary full spaced" bindtap="savePreferences">
+      保存偏好
+    </button>
+  </view>
+  <button wx:if="{{user}}" class="secondary full" bindtap="logout">
+    退出登录
+  </button>
+  <view class="muted small spaced">管理后台继续通过电脑网页使用。</view>
+</view>

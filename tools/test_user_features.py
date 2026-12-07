@@ -95,6 +95,61 @@ class UserFeatureTests(unittest.TestCase):
         self.assertEqual(work.get_ticket(self.users['builder'], ticket_id)['sender_role'], 'admin')
         self.assertEqual(len(work.list_tickets(self.users['manager'])), 1)
 
+    def test_direct_contacts_reply_and_recipient_processing(self):
+        for sender, receiver in [('builder', 'worker'), ('builder', 'manager'), ('manager', 'worker')]:
+            a, b = self.users[sender], self.users[receiver]
+            ticket = work.create_ticket(a, '直接沟通', '其他', '请协助核对。', b['id'])
+            self.assertEqual(work.get_ticket(b, ticket)['sender_id'], a['id'])
+            with self.assertRaises(PermissionError):
+                work.change_status(a, ticket, '处理中')
+            work.send_message(b, ticket, '已收到。')
+            work.send_message(a, ticket, '谢谢。')
+            work.change_status(b, ticket, '已处理')
+            self.assertEqual(work.get_ticket(a, ticket)['status'], '已处理')
+            self.assertEqual(len(work.get_ticket(a, ticket)['messages']), 2)
+            with self.assertRaises(PermissionError):
+                work.get_ticket(self.users['other_worker'], ticket)
+
+    def test_contact_validation_and_replaced_recipient(self):
+        sender = self.users['worker']
+        for target in [sender['id'], self.users['visitor']['id'], 'missing']:
+            with self.assertRaises(ValueError):
+                work.create_ticket(sender, '标题', '其他', '描述', target)
+        ticket = work.create_ticket(sender, '标题', '其他', '描述', self.users['manager']['id'])
+        data = auth._load()
+        data['manager']['id'] = 'replacement'
+        auth._save(data)
+        replacement = dict(self.users['manager'], id='replacement')
+        with self.assertRaises(PermissionError):
+            work.get_ticket(replacement, ticket)
+
+    def test_seed_work_feedback_is_idempotent(self):
+        from tools.seed_work_feedback import seed
+        self.assertEqual(seed(self.temp.name), 9)
+        self.assertEqual(seed(self.temp.name), 0)
+        rows = work.list_tickets(self.users['builder'])
+        self.assertEqual({r['status'] for r in rows}, set(work.STATUSES))
+        self.assertTrue(any(r['messages'] for r in rows))
+
+    def test_work_query_combines_fields_and_uses_created_date(self):
+        rows = [dict(id='a', status='处理中', category='功能建议', sender_username='worker', created_at='2026-10-01 00:00:00', updated_at='2026-10-14 12:00:00'),
+                dict(id='b', status='处理中', category='使用体验', sender_username='worker', created_at='2026-10-02 23:59:59'),
+                dict(id='c', status='未接收', category='功能建议', sender_username='manager', created_at='2026-10-02 12:00:00')]
+        result = work.filter_tickets(rows, '处理中', '功能建议', '自定义时间', 'worker', '2026-10-01', '2026-10-01')
+        self.assertEqual([r['id'] for r in result], ['a'])
+        self.assertEqual([r['id'] for r in work.filter_tickets(rows, period='自定义时间', start='2026-10-01', end='2026-10-02')], ['a', 'b', 'c'])
+        self.assertEqual(work.filter_tickets(rows, sender='nobody'), [])
+        for start, end in [('', ''), ('2026-10-03', '2026-10-01'), ('2026-02-30', '2026-03-01')]:
+            with self.assertRaises(ValueError):
+                work.filter_tickets(rows, period='自定义时间', start=start, end=end)
+
+    def test_work_detail_includes_full_metadata_and_conversation(self):
+        ticket = work.create_ticket(self.users['worker'], '标题', '其他', '完整反馈\n第二段内容', self.users['builder']['id'])
+        work.send_message(self.users['builder'], ticket, '完整回复')
+        rendered = work.detail_html(work.get_ticket(self.users['worker'], ticket))
+        for text in ['反馈编号', '反馈类型', '发送者', '接收者', '提交时间', '更新时间', '处理人', '反馈内容', '完整反馈', '第二段内容', '完整回复']:
+            self.assertIn(text, rendered)
+
     def test_role_is_revalidated_against_current_account(self):
         ticket_id = self.ticket()
         forged = dict(self.users['worker'], role='developer')
@@ -156,7 +211,8 @@ class UserFeatureTests(unittest.TestCase):
                 store.reply_feedback(fid, 'visitor', '尝试回复')
 
     def test_comment_publication_votes_and_replies_stay_in_comment_store(self):
-        self.assertIn('评论已发布', publish_review(self.users['visitor'], 4, '参观环境很好。')[0])
+        with patch('src.utils.review_moderation.classify_comment', return_value='正常'):
+            self.assertIn('评论已发布', publish_review(self.users['visitor'], 4, '参观环境很好。')[0])
         row = store.get_public_feedback()[0]
         store.vote_feedback(row['id'], 'visitor', 'up')
         self.assertEqual(store.get_feedback_detail(row['id'])['votes']['visitor'], 'up')
@@ -177,7 +233,9 @@ class UserFeatureTests(unittest.TestCase):
             self.assertIn(auth.role_label(user['role']), rendered)
             self.assertNotIn(auth._hash('test1234'), rendered)
         rendered = home_html(self.users['visitor'])
-        self.assertIn('我的反馈 2 条', rendered)
+        # 个人主页已改版（personal_dashboard.dashboard_html）：计数分成「标题」「数字」两个
+        # 元素，不再是「我的反馈 2 条」这一整串。这里断言的仍然是同一个事实。
+        self.assertIn('<div class="k">我的反馈</div><div class="v">2<i>条</i></div>', rendered)
         self.assertEqual({r['comment'] for r in feedback_records(self.users['visitor'])}, {'我的评论', '私密产品建议'})
         self.assertNotIn('他人的评论不应出现在我的主页', rendered)
         self.assertNotIn('私密产品建议', rendered)

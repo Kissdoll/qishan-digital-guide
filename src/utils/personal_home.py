@@ -6,12 +6,12 @@ import warnings
 from html import escape
 from pathlib import Path
 from PIL import Image, ImageOps
-from src.utils import data_store as store, user_auth as auth, avatar_voices, chat_history
+from src.utils import data_store as store, user_auth as auth, avatar_voices, chat_history, live2d_avatars
 from src.utils.avatar_manager import list_avatars
-from src.utils.recommendation import VISIT_PREFERENCES, NO_ROUTE
+from src.utils.recommendation import VISIT_PREFERENCES, NO_ROUTE, current_preferences
 
-LIVE = '导游小灵（Live2D 实时）'
-LANGUAGES = {'zh-CN': '普通话', 'zh-HK': '粤语', 'zh-TW': '台湾普通话'}
+LIVE = live2d_avatars.DEFAULT
+LANGUAGES = avatar_voices.LANGUAGES
 LANGUAGE_PROMPTS = {
     'zh-CN': '本轮讲解语言为普通话：使用简体中文、自然的普通话表达回答。',
     'zh-HK': '本轮讲解语言为粤语：使用繁體中文和自然的香港粵語口語回答，例如「係」「嘅」「可以喺」。保留景点专名及事实，不要改用普通话表达。',
@@ -31,11 +31,11 @@ def mask_contact(value):
 
 
 def avatar_names():
-    return [LIVE] + [name for name, _ in list_avatars()]
+    return live2d_avatars.names() + [name for name, _ in list_avatars()]
 
 
 def voice_language(voice):
-    return next((key for key in LANGUAGES if str(voice or '').startswith(key + '-')), None)
+    return avatar_voices.language_of(voice)
 
 
 def language_choices(avatar):
@@ -49,11 +49,12 @@ def voice_choices(avatar, language):
 
 
 def validate_preferences(avatar, language, voice, route):
+    avatar = live2d_avatars.canonical_name(avatar)
     if avatar not in avatar_names():
         raise ValueError('所选数字人形象已不可用，请重新选择。')
     if language not in LANGUAGES or voice not in {v for _, v in voice_choices(avatar, language)}:
         raise ValueError('请选择与讲解语言、数字人形象匹配的音色；不会自动替换所选声音。')
-    if route not in [NO_ROUTE] + [p['route_id'] for p in VISIT_PREFERENCES]:
+    if route not in [NO_ROUTE] + [p['route_id'] for p in current_preferences()]:
         raise ValueError('请选择有效的游览偏好。')
     return dict(avatar=avatar, language=language, voice=voice, route=route)
 
@@ -64,7 +65,18 @@ def default_preferences():
 
 
 def preferences(user):
-    return validate_preferences(**(auth.current_account(user)['preferences'] or default_preferences()))
+    with auth._auth_lock:
+        account = auth.current_account(user)
+        values = dict(account['preferences'] or default_preferences())
+        if values.get('avatar') == live2d_avatars.LEGACY_JIN:
+            values['avatar'] = live2d_avatars.CHITOSE
+            users = auth._load()
+            users[account['username']]['preferences'] = values
+            auth._save(users)
+    from src.utils.recommendation import visit_preference
+    if values.get('route') != NO_ROUTE and not visit_preference(values.get('route')):
+        values['route'] = NO_ROUTE
+    return validate_preferences(**values)
 
 
 def save_preferences(user, avatar, language, voice, route):
@@ -145,7 +157,7 @@ def feedback_records(user):
     account = auth.current_account(user)
     own_logs = {r['id']: r for r in chat_history.records(user)}
     result = []
-    for filename, kind in [('feedback.json', '使用建议'), ('visitor_reviews.json', '游客评论')]:
+    for filename, kind in [('feedback.json', '产品建议'), ('visitor_reviews.json', '游客评论')]:
         for row in store._load_json(filename):
             if filename == 'visitor_reviews.json' and row.get('source') != 'visitor_comment_area':
                 continue
@@ -189,7 +201,7 @@ def feedback_detail(user, key):
               f'<p>{e(row.get("timestamp"))} · {e(row.get("scenic_name") or "未记录景区")} '
               f'· {e(row.get("spot") or "未记录景点")} · 评分 {e(row.get("rating"))} / 5</p>'
               f'<p>{e(row.get("comment") or "仅提交评分")}</p>')
-    if row['category'] == '使用建议':
+    if row['category'] == '产品建议':
         result += '<small>此建议仅用于产品改进，不在游客评论区公开。当前没有处理状态和工作人员回复记录。</small>'
     else:
         result += '<small>发布在游客评论区。以下为该评论的真实讨论回复。</small>'
@@ -200,25 +212,13 @@ def feedback_detail(user, key):
 
 
 def home_html(user):
-    account = auth.current_account(user)
-    e = lambda v: escape(str(v or ''))
-    image = avatar_data(account)
-    avatar = f'<img src="{image}" alt="我的头像">' if image else '<span aria-hidden="true">👤</span>'
-    nickname = account.get('nickname') or mask_contact(account['username'])
-    parts = [f'<div class="personal-card"><div class="personal-profile"><div class="personal-avatar">{avatar}</div>'
-             f'<div><h2>{e(nickname)}</h2><p class="personal-role">{e(auth.role_label(account["role"]))}</p></div></div>'
-             '<dl class="personal-fields">']
-    for label, key in [('账号', 'username'), ('手机号', 'phone'), ('邮箱', 'email')]:
-        if account.get(key):
-            parts.append(f'<dt>{label}</dt><dd>{e(mask_contact(account[key]))}</dd>')
-    parts.append('</dl><div class="personal-counts">我的讲解 ' + str(len(chat_history.records(user)))
-                 + ' 条 · 我的反馈 ' + str(len(feedback_records(user))) + ' 条</div></div>')
-    return ''.join(parts)
+    from src.utils.personal_dashboard import dashboard_html
+    return dashboard_html(user)
 
 
 def role_html(user):
     account = auth.current_account(user)
-    if account['role'] == 'user':
+    if not auth.can_open(account['role'], 'work'):
         return '', False
     from src.utils.work_feedback import list_tickets
     tickets = list_tickets(user)

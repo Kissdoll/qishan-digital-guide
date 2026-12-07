@@ -1,0 +1,10 @@
+html.guide-map-fullscreen-open, body.guide-map-fullscreen-open {overflow:hidden!important;}
+#scenic-map-frame.is-map-fullscreen {overflow:visible!important;}
+#scenic-map-frame.is-map-fullscreen iframe,
+#scenic-map-frame iframe:fullscreen {
+  position:fixed!important;inset:0!important;z-index:20000!important;
+  width:100vw!important;max-width:none!important;
+  height:100vh!important;height:100dvh!important;max-height:none!important;
+  margin:0!important;padding:0!important;border:0!important;border-radius:0!important;
+  background:#eef0fc!important;box-sizing:border-box!important;
+}

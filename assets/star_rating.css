@@ -1,0 +1,26 @@
+.star-rating.star-rating-ready .star-rating-native {display:none!important;}
+.star-rating {max-width:100%!important;box-sizing:border-box!important;}
+.star-rating .star-rating-control {display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:8px 0;}
+.star-rating .star-rating-buttons {display:flex;flex:0 1 228px;width:228px;max-width:100%;gap:2px;}
+.star-rating .star-rating-button {
+  position:relative;display:inline-flex;align-items:center;justify-content:center;flex:1 1 44px;
+  width:44px!important;min-width:0!important;max-width:44px!important;height:44px!important;min-height:44px!important;
+  margin:0!important;padding:0!important;border:0!important;border-radius:8px;
+  color:#a47516;background:transparent!important;cursor:pointer;touch-action:manipulation;
+  -webkit-tap-highlight-color:transparent;
+}
+.star-rating .star-rating-button:hover {background:#f4e6bd66!important;}
+.star-rating .star-rating-button:focus-visible {outline:2px solid #7460d5;outline-offset:2px;}
+.rating-stars {display:inline-flex;vertical-align:middle;gap:2px;color:#be850b;line-height:1;}
+/* Set the nested glyphs too: Gradio prose styles can color each span directly. */
+.review-entry .rating-stars, .review-entry .rating-stars *,
+.review-card .rating-stars, .review-card .rating-stars * {color:#f0b429!important;}
+.rating-star-glyph {display:inline-block;position:relative;flex:none;width:1em;font-family:Arial,sans-serif;font-size:inherit;line-height:1;}
+.rating-star-glyph > span {position:absolute;left:0;top:0;overflow:hidden;white-space:nowrap;}
+.star-rating-button .rating-star-glyph {font-size:32px;pointer-events:none;}
+.star-rating .star-rating-value {color:var(--body-text-color,#584a37);font-size:14px;white-space:nowrap;}
+.star-rating .star-rating-hint {margin:0;font-size:12px;line-height:1.5;color:var(--body-text-color-subdued,#756d80);}
+@media(max-width:640px) {
+  .star-rating .star-rating-control {gap:6px;}
+  .star-rating .star-rating-buttons {gap:0;}
+}

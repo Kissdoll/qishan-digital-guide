@@ -1,0 +1,68 @@
+.rating {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14rpx;
+}
+.stars {
+  display: flex;
+  max-width: 100%;
+}
+.star {
+  flex: 1;
+  position: relative;
+  background: transparent !important;
+  border: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border-radius: 12rpx;
+  width: 84rpx;
+  min-width: 0;
+  height: 88rpx;
+  font-size: 62rpx;
+  line-height: 88rpx;
+  font-family: Arial, sans-serif;
+  color: #ae7f1b !important;
+}
+.star::after {
+  border: 0;
+}
+.glyph {
+  position: relative;
+  width: 1em;
+  margin: auto;
+  text-align: left;
+}
+.outline {
+  display: block;
+}
+.fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: left;
+  height: 100%;
+}
+.value {
+  color: #655971;
+  font-size: 26rpx;
+}
+.hint {
+  font-size: 22rpx;
+  color: #92849c;
+  margin-top: 8rpx;
+}
+.rating.compact {
+  flex-wrap: nowrap;
+  gap: 0;
+}
+.compact .star {
+  flex: none;
+  width: 28rpx;
+  height: 36rpx;
+  font-size: 28rpx;
+  line-height: 36rpx;
+  border-radius: 0;
+}

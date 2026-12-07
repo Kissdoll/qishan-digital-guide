@@ -1,0 +1,5 @@
+{
+  "navigationBarTitleText": "全屏景区地图",
+  "disableScroll": true,
+  "usingComponents": { "scenic-map": "/components/scenic-map/index" }
+}

@@ -1,0 +1,57 @@
+#chat-history-open { right: 84px !important; }
+#voice-call-open {
+  position:absolute !important; top:6px !important; right:48px !important;
+  z-index:6; width:30px !important; height:30px !important; min-width:30px !important;
+  padding:0 !important; border:1px solid #ddd6eb !important; border-radius:50% !important;
+  background:#fff !important; color:#67548d !important; box-shadow:0 1px 4px #0000001f;
+  display:flex !important; align-items:center; justify-content:center; font-size:0 !important;
+}
+#voice-call-open svg { width:16px; height:16px; }
+#voice-call-ticket, #voice-call-sync { display:none !important; }
+body.guide-call-active { overflow:hidden !important; }
+body.guide-call-active .chat-input-row { pointer-events:none; }
+.guide-call-overlay {
+  position:fixed; inset:0; z-index:11000; display:flex; flex-direction:column; align-items:center;
+  box-sizing:border-box; min-height:100dvh; padding:24px 24px max(24px, env(safe-area-inset-bottom));
+  color:#293451; background:radial-gradient(ellipse at 20% 10%, #e3dcfb, transparent 65%),
+    radial-gradient(ellipse at 80% 80%, #d8e6fc, transparent 60%), #f1f2fc;
+  font-family:'Microsoft YaHei','PingFang SC',sans-serif;
+}
+.guide-call-overlay[hidden] { display:none !important; }
+.guide-call-heading { text-align:center; flex:none; }
+.guide-call-heading h2 { margin:0 0 8px; font-size:22px; font-weight:650; }
+.guide-call-status { margin:0; font-size:14px; color:#737b96; min-height:22px; }
+.guide-call-status.error { color:#c74460; }
+.guide-call-stage {
+  width:min(100%, 900px); flex:1; min-height:0; position:relative; margin:16px 0;
+  display:flex; align-items:center; justify-content:center; overflow:hidden;
+  border:1px solid #ffffffb8; border-radius:28px; background:#ffffff70;
+  box-shadow:0 16px 70px #6d64b31a;
+}
+.guide-call-stage iframe { width:100% !important; height:100% !important; border:0 !important; display:block; }
+.guide-call-stage > img { max-height:100%; max-width:100%; object-fit:contain; border-radius:20px; }
+.guide-call-caption {
+  position:absolute; left:20px; right:20px; bottom:16px; margin:0; padding:10px 14px;
+  border-radius:14px; background:#ffffffdc; color:#4d5674; text-align:center;
+  font-size:15px; line-height:1.65; max-height:100px; overflow:auto;
+}
+.guide-call-caption:empty { display:none; }
+.guide-call-actions { display:flex; gap:56px; justify-content:center; flex:none; padding:2px 0; }
+.guide-call-actions button {
+  display:flex; align-items:center; justify-content:center; width:68px; height:68px;
+  border-radius:50%; border:1px solid #d9d7ec; background:#fff; color:#6b5bc6;
+  cursor:pointer; box-shadow:0 5px 20px #555b9a1c; transition:background .15s, transform .15s;
+}
+.guide-call-actions button:hover { transform:translateY(-2px); background:#f6f3ff; }
+.guide-call-actions button:focus-visible { outline:3px solid #a399f4; outline-offset:4px; }
+.guide-call-actions svg { width:28px; height:28px; }
+.guide-call-actions .muted { color:#a34e65; background:#fbeaf0; }
+.guide-call-actions .guide-call-end { color:#e7405d; background:#ffedf1; border-color:#f9d2dc; }
+.guide-call-actions .guide-call-end:hover { background:#ffe0e8; }
+@media(max-width:640px) {
+  .guide-call-overlay { padding:18px 12px max(20px, env(safe-area-inset-bottom)); }
+  .guide-call-heading h2 { font-size:19px; }
+  .guide-call-stage { margin:12px 0; border-radius:22px; }
+  .guide-call-caption { left:10px; right:10px; bottom:10px; font-size:14px; }
+  .guide-call-actions { gap:64px; }
+}

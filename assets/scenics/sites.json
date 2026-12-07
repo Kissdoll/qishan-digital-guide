@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "active_id": "wanfo",
+  "epoch": 0,
+  "sites": [
+    {
+      "id": "wanfo",
+      "name": "旗山万佛寺",
+      "intro": "旗山万佛寺位于福州市闽侯县南屿镇旗山东南麓，寺内有山门、大雄宝殿、石松古寺等景观。",
+      "address": "福建省福州市闽侯县南屿镇旗山万佛寺",
+      "opening": "",
+      "tickets": "",
+      "transport": "",
+      "contact": "",
+      "knowledge": "",
+      "cover": "",
+      "guide_image": "scenic_map.jpg",
+      "guide_size": [
+        1279,
+        1568
+      ],
+      "spots": [],
+      "sources": [],
+      "version": 0
+    },
+    {
+      "id": "fjnu_qishan",
+      "name": "福建师范大学旗山校区",
+      "intro": "福建师范大学旗山校区位于福建省福州市闽侯县上街镇乌龙江中大道18号，是福建师范大学的校区之一。学校官方校园风景栏目列有又玄图书馆、钟楼、星雨湖等校园景观。",
+      "address": "福建省福州市闽侯县上街镇乌龙江中大道18号",
+      "opening": "",
+      "tickets": "",
+      "transport": "",
+      "contact": "",
+      "knowledge": "",
+      "cover": "scenics/fjnu_qishan/fjnu_library.jpg",
+      "guide_image": "",
+      "guide_size": [],
+      "version": 0,
+      "sources": [
+        {
+          "title": "学校党政办公室：旗山校区校园风景",
+          "url": "https://office.fjnu.edu.cn/812/list.htm"
+        },
+        {
+          "title": "福建师范大学图书馆：本馆介绍",
+          "url": "https://library.fjnu.edu.cn/3660/list.htm"
+        },
+        {
+          "title": "2026年第二学士学位招生简章（校区地址）",
+          "url": "https://zsb.fjnu.edu.cn/be/f4/c17233a442100/page.htm"
+        }
+      ],
+      "spots": [
+        {
+          "id": "fjnu_library",
+          "num": 1,
+          "name": "又玄图书馆",
+          "aliases": [
+            "旗山校区图书馆",
+            "图书馆"
+          ],
+          "desc": "又玄图书馆是福建师范大学旗山校区图书馆，于2006年5月8日正式开放，建筑面积约3.8万平方米。学校图书馆官网将其介绍为开放型、综合性、多功能的现代化图书馆。",
+          "facts": "又玄图书馆是旗山校区图书馆，于2006年5月8日正式开放，建筑面积约3.8万平方米。",
+          "img": "scenics/fjnu_qishan/fjnu_library.jpg",
+          "geo": null,
+          "px": null,
+          "source": "https://library.fjnu.edu.cn/3660/list.htm",
+          "image_source": "https://office.fjnu.edu.cn/_upload/article/images/26/4a/485880824b41b16e97476e7ed6e0/617e13df-e18d-4c85-aabc-3ace0bc63050.jpg"
+        },
+        {
+          "id": "fjnu_clock",
+          "num": 2,
+          "name": "钟楼",
+          "aliases": [],
+          "desc": "钟楼收录于福建师范大学学校党政办公室的旗山校区校园风景栏目。具体建筑沿革、参观安排和定位资料暂未录入。",
+          "facts": "钟楼是学校官方旗山校区校园风景栏目收录的校园景观。",
+          "img": "scenics/fjnu_qishan/fjnu_clock.jpg",
+          "geo": null,
+          "px": null,
+          "source": "https://office.fjnu.edu.cn/29/c2/c812a207298/page.htm",
+          "image_source": "https://office.fjnu.edu.cn/_upload/article/images/1c/ea/d4c4e4bf444bbd1f350f5539dd3b/1d4fa61d-cf1b-445b-a8fe-f4cfba177cd0.jpg"
+        },
+        {
+          "id": "fjnu_lake",
+          "num": 3,
+          "name": "星雨湖",
+          "aliases": [],
+          "desc": "星雨湖收录于福建师范大学学校党政办公室的旗山校区校园风景栏目。具体景观说明、参观安排和定位资料暂未录入。",
+          "facts": "星雨湖是学校官方旗山校区校园风景栏目收录的校园景观。",
+          "img": "scenics/fjnu_qishan/fjnu_lake.jpg",
+          "geo": null,
+          "px": null,
+          "source": "https://office.fjnu.edu.cn/29/c7/c812a207303/page.htm",
+          "image_source": "https://office.fjnu.edu.cn/_upload/article/images/2a/84/de12ab8e47419dafe78c79337ba4/d450b360-f2fa-4a15-afd6-41a7625b34de.jpg"
+        }
+      ]
+    }
+  ]
+}

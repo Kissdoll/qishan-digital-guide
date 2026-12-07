@@ -86,7 +86,7 @@ class PersonalCenterTests(unittest.TestCase):
 
     def test_actual_feedback_fields_no_invented_processing_or_staff_reply(self):
         user = self.users['alice']
-        fid = store.save_feedback('', 2, '<script>我的使用建议</script>', username='alice')
+        fid = store.save_feedback('', 2, '<script>我的产品建议</script>', username='alice')
         detail = home.feedback_detail(user, 'feedback.json:' + fid)
         self.assertIn('&lt;script&gt;', detail)
         self.assertIn('未记录景区', detail)
@@ -97,7 +97,7 @@ class PersonalCenterTests(unittest.TestCase):
         rid = store.save_feedback('', 5, '公开景区评论', username='alice', public=True, scenic_name='旗山万佛寺')
         store.reply_feedback(rid, 'bob', '真实讨论回复')
         self.assertIn('真实讨论回复', home.feedback_detail(user, 'visitor_reviews.json:' + rid))
-        self.assertNotIn('我的使用建议', str(store.get_public_feedback()))
+        self.assertNotIn('我的产品建议', str(store.get_public_feedback()))
 
     def test_preferences_persist_for_each_identity_and_keep_original_voice_ids(self):
         for language, voice in [('zh-CN', 'zh-CN-XiaoyiNeural'), ('zh-HK', 'zh-HK-HiuMaanNeural'), ('zh-TW', 'zh-TW-HsiaoChenNeural')]:

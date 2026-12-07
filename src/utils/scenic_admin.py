@@ -3,9 +3,10 @@ import json
 import os
 import threading
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from PIL import Image, ImageOps
+from src.utils.scenic_sites import scoped_path
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTENT_FILE = ROOT / 'data/scenic_content.json'
@@ -29,10 +30,11 @@ IMAGE_QUALITY = 92
 
 
 def _write_content(data):
-    CONTENT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = CONTENT_FILE.with_suffix('.tmp')
+    file = scoped_path(CONTENT_FILE)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = file.with_suffix('.tmp')
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    os.replace(tmp, CONTENT_FILE)
+    os.replace(tmp, file)
 
 
 def _store_image(image_path):
@@ -59,9 +61,10 @@ def _all_names():
 
 
 def read_content():
-    if not CONTENT_FILE.exists():
+    file = scoped_path(CONTENT_FILE)
+    if not file.exists():
         return {}
-    with CONTENT_FILE.open(encoding='utf-8') as f:
+    with file.open(encoding='utf-8') as f:
         return json.load(f)
 
 
@@ -72,14 +75,19 @@ def require_admin(user):
        2026-10-13 起「产品开发人员」也能看到后台管理，写死 'admin' 会让他
        点得进板块、却一保存就报权限错误，页面上还看不出是权限配置的问题。
     """
-    from src.utils.user_auth import list_users, can_open
+    from src.utils.user_auth import list_users, can_open, login_device
+    if login_device((user or {}).get('client_device')) == 'mobile':
+        raise PermissionError('手机端不支持访问后台页面，请使用电脑访问。')
+    from src.utils.scenic_sites import active_id
+    if (user or {}).get('service_scenic_id') and user['service_scenic_id'] != active_id():
+        raise PermissionError('服务景区已切换，请刷新页面后重新登录。')
     name = (user or {}).get('username')
     if not name or not any(u['username'] == name and can_open(u.get('role'), 'console')
                            and u.get('status', 'active') == 'active' for u in list_users()):
         raise PermissionError('需要具备后台管理权限的账号登录后才能操作景点资料。')
 
 
-def save_spot(user, name, description, image_path=None):
+def save_spot(user, name, description, image_path=None, *, image_paths=None):
     require_admin(user)
     # 名单用 load_all_spots()：后台新增的景点也要能在这里继续编辑、继续加图。
     if name not in _all_names():
@@ -89,16 +97,31 @@ def save_spot(user, name, description, image_path=None):
         raise ValueError('景点介绍需要 5—500 个字。')
     if '<' in description or '>' in description:
         raise ValueError('请输入纯文字介绍，不使用 HTML 标签。')
-    image_rel = _store_image(image_path) if image_path else None
+    paths = image_paths if image_paths is not None else ([image_path] if image_path else [])
+    image_rels = [_store_image(path) for path in paths]
+    from src.utils import scenic_sites as sites
+    if sites.managed_content():
+        with sites._lock:
+            site = sites.editable_site()
+            for record in site['spots']:
+                if record['name'] == name:
+                    if not record.get('facts') or record.get('facts') == record.get('desc'):
+                        record['facts'] = description
+                    record['desc'] = description
+                    if image_rels:
+                        record['images'] = list(record.get('images', [])) + image_rels
+                    break
+            sites.save_spots(user, site['spots'], site['version'])
+        return '已保存到景区管理中心，地图、讲解与后台均使用更新后的资料。'
     with _lock:
         data = read_content()
         record = dict(data.get(name, {}))
         record.update(desc=description, facts=description,
                       updated_at=datetime.now().isoformat(timespec='seconds'),
                       updated_by=user['username'])
-        if image_rel:
+        if image_rels:
             images = spot_images(name)
-            images.append(image_rel)
+            images.extend(image_rels)
             record.update(images=images, img=images[0])
         data[name] = record
         _write_content(data)
@@ -130,6 +153,14 @@ def add_spot(user, name, description, image_paths=None):
         raise ValueError('请输入纯文字介绍，不使用 HTML 标签。')
 
     stored = [_store_image(p) for p in (image_paths or []) if p]
+    from src.utils import scenic_sites as sites
+    if sites.managed_content():
+        with sites._lock:
+            site = sites.editable_site()
+            site['spots'].append(dict(name=name, desc=description, facts=description, images=stored,
+                                      aliases=[], geo=None, px=None))
+            sites.save_spots(user, site['spots'], site['version'])
+        return f'已新增「{name}」，可在景区管理中心继续编辑和标注点位。'
     now = datetime.now().isoformat(timespec='seconds')
     with _lock:
         data = read_content()
@@ -154,7 +185,7 @@ def _reject_shadowing(name, existing):
     游客再打「素斋」就配不出图了 —— 页面上没有任何报错，只看得出「配图变少了」。
     这条校验就是为了让这种事故在保存那一刻被挡住，而不是三天后靠肉眼发现。
     """
-    from src.utils.recommendation import ATTRACTION_KEYWORDS
+    from src.utils.recommendation import current_attraction_keywords
     for old in existing:
         if old in name:
             raise ValueError(f'名称里含有已有的景点「{old}」，会让它的配图别名失效，换个名字。')
@@ -163,7 +194,7 @@ def _reject_shadowing(name, existing):
             # 而不是原来的「五观堂·万缘斋」（scenic_spots._ranked 的第 1 级按完整景点名
             # 匹配，位置更早、名字更短的那个反而赢）。同属「配图悄悄配错地方」。
             raise ValueError(f'名称「{name}」是已有景点「{old}」的一部分，会把它顶掉，换个名字。')
-    for label, keywords in ATTRACTION_KEYWORDS.items():
+    for label, keywords in current_attraction_keywords().items():
         for kw in keywords:
             if len(kw) >= 2 and kw in name:
                 raise ValueError(f'名称里含有「{label}」的别名「{kw}」，'
@@ -177,6 +208,14 @@ def delete_added_spot(user, name):
     同一条约定。哪些文件成了孤儿，用 print 报出来，别让它变成一笔无声的账。
     """
     require_admin(user)
+    from src.utils import scenic_sites as sites
+    if sites.managed_content():
+        with sites._lock:
+            site = sites.editable_site()
+            if name not in {s['name'] for s in site['spots']}:
+                raise ValueError('请选择已有景点。')
+            sites.save_spots(user, [s for s in site['spots'] if s['name'] != name], site['version'])
+        return f'已删除「{name}」，相关图片文件保留。'
     with _lock:
         data = read_content()
         record = data.get(name)
@@ -217,6 +256,19 @@ def image_view(name, index=0):
 
 def delete_spot_image(user, name, index):
     require_admin(user)
+    from src.utils import scenic_sites as sites
+    if sites.managed_content():
+        with sites._lock:
+            site = sites.editable_site()
+            record = next((s for s in site['spots'] if s['name'] == name), None)
+            if record is None:
+                raise ValueError('请选择已有景点。')
+            pictures = list(record.get('images', []))
+            if pictures:
+                pictures.pop(max(0, min(int(index or 0), len(pictures) - 1)))
+            record['images'] = pictures
+            sites.save_spots(user, site['spots'], site['version'])
+        return image_view(name, index)
     with _lock:
         images = spot_images(name)
         if not images:
@@ -243,19 +295,33 @@ def load_spot(name):
 
 
 def heat_dates():
-    if not HEAT_FILE.exists():
+    from src.utils.time_dimension import iso_day
+    if not scoped_path(HEAT_FILE).exists():
         return []
-    data = json.loads(HEAT_FILE.read_text(encoding='utf-8'))
-    return sorted({r['date'] for r in data}, reverse=True)
+    data = json.loads(scoped_path(HEAT_FILE).read_text(encoding='utf-8'))
+    return sorted({value for row in data if (value := iso_day(row.get('date')))}, reverse=True)
 
 
-def heat_report(day):
+def heat_report(start, end=None):
     import matplotlib.pyplot as plt
     import numpy as np
     from src.utils.scenic_map_data import attraction_names
-    rows = json.loads(HEAT_FILE.read_text(encoding='utf-8')) if HEAT_FILE.exists() else []
-    rows = [r for r in rows if r['date'] == day]
+    rows = json.loads(scoped_path(HEAT_FILE).read_text(encoding='utf-8')) if scoped_path(HEAT_FILE).exists() else []
+    # 时间维度只提供经过校验的起止日期，包含首尾；后续绘图与聚合保持原样。
+    from src.utils.time_dimension import filter_dates, iso_day
+    first, last = iso_day(start), iso_day(end)
+    # 保留单日服务调用兼容性；界面只提交完整区间。
+    if end is None:
+        last = first
+    rows = filter_dates(rows, first, last)
+    day = first if first == last else f'{first} 至 {last}'
     names, hours = attraction_names(), list(range(7, 20))
+    if not names:
+        fig, ax = plt.subplots(figsize=(13, 6.5))
+        ax.text(.5, .5, 'No scenic spots configured', ha='center', va='center')
+        ax.set_axis_off()
+        plt.close(fig)
+        return fig, []
     matrix = np.zeros((len(names), len(hours)), dtype=int)
     for r in rows:
         if r['spot'] in names and r['hour'] in hours:

@@ -1,0 +1,30 @@
+<demo-banner />
+<view class="page">
+  <view class="title">
+    {{kind === 'history' ? '我的讲解记录' : '我的反馈'}}
+  </view>
+  <view class="muted">仅显示当前账号的记录 · 共{{total}}条</view>
+  <view wx:if="{{error}}" class="error">{{error}}</view>
+  <view wx:if="{{!items.length}}" class="empty">暂无记录</view>
+  <view wx:for="{{items}}" wx:key="id" class="card">
+    <view class="muted small">
+      {{item.timestamp}} · {{item.scenic_name}} {{item.spot}}
+    </view>
+    <block wx:if="{{kind === 'history'}}">
+      <view class="label">我的提问</view>
+      <text selectable>{{item.user_message}}</text>
+      <view class="label">数字导游回复</view>
+      <text selectable>{{item.assistant_reply}}</text>
+    </block>
+    <block wx:else>
+      <view class="pill">{{item.category}}</view>
+      <star-rating value="{{item.rating}}" readonly />
+      <text selectable>{{item.comment || '仅提交评分'}}</text>
+    </block>
+  </view>
+  <view class="pagination">
+    <button bindtap="previous" disabled="{{page <= 1}}">上一页</button>
+    <text>{{page}} / {{pages}}</text>
+    <button bindtap="next" disabled="{{page >= pages}}">下一页</button>
+  </view>
+</view>

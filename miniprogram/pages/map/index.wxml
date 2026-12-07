@@ -1,0 +1,12 @@
+<demo-banner />
+<view class="page">
+  <view class="row between">
+    <view>
+      <view class="title">景区地图</view>
+      <view class="subtitle">看地图 · 识景点 · 选路线</view>
+    </view>
+    <button class="secondary small" bindtap="routes">游览路线</button>
+  </view>
+  <scenic-map id="scenic-map" />
+</view>
+<privacy-gate />

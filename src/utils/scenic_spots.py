@@ -95,12 +95,12 @@ def _alias_table():
     第 2 级匹配只在第 1 级（完整景点名）完全没命中时才会走到，所以这里的别名
     不会覆盖精确匹配的结果。
     """
-    from src.utils.recommendation import ATTRACTION_KEYWORDS
+    from src.utils.recommendation import current_attraction_keywords
 
     have = spot_images()
     all_names = list(have.keys())
     out = {}
-    for label, keywords in ATTRACTION_KEYWORDS.items():
+    for label, keywords in current_attraction_keywords().items():
         if label not in have:
             continue
         for kw in keywords:

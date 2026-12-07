@@ -91,7 +91,7 @@ def main():
         # 点进去只有「暂无评论」。username 从关联的提问记录带过来而不是留空 ——
         # public_reviews 会把昵称遮成首尾各留一字，留空则 2400 条全显示「游***客」。
         feedback.append(dict(id=f'demo-feedback-{i:05d}', chat_log_id=chat['id'], timestamp=chat['timestamp'],
-                             rating=rating, comment=f'【演示反馈】{comment}', username=chat['username'],
+                             rating=rating, comment=comment, username=chat['username'],
                              public=True, is_demo=True, demo_batch=TAG))
     for day_index in range(1, 61):
         day = end - timedelta(days=day_index)

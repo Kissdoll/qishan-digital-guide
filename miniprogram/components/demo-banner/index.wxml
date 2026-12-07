@@ -1,0 +1,3 @@
+<view wx:if="{{demo}}" class="banner">
+  离线体验 · 景区资料来自网页端，AI与评论尚未连接后台
+</view>

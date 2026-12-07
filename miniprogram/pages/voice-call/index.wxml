@@ -1,0 +1,75 @@
+<view class="call-page">
+  <view class="call-heading">
+    <view>数字人语音通话</view>
+    <text>{{duration}}</text>
+  </view>
+  <view class="call-status {{phase === 'error' ? 'error-status' : ''}}">
+    {{status}}
+  </view>
+  <view wx:if="{{demo}}" class="call-hint">
+    离线资料可浏览，实时语音需要连接景区服务。
+  </view>
+  <view class="call-stage {{phase === 'speaking' ? 'speaking' : ''}}">
+    <image class="call-poster" wx:if="{{poster}}" src="{{poster}}" mode="aspectFit" />
+    <view class="call-name">{{avatar}}</view>
+    <view class="call-caption">静态形象 · 实时语音</view>
+    <view class="call-sound" wx:if="{{phase === 'speaking'}}">
+      <view />
+      <view />
+      <view />
+      <view />
+      <view />
+    </view>
+    <scroll-view
+      wx:if="{{items.length || hearing}}"
+      scroll-y
+      scroll-into-view="{{scrollTarget}}"
+      class="call-transcript"
+    >
+      <view
+        wx:for="{{items}}"
+        wx:key="id"
+        id="{{item.id}}"
+        class="call-message {{item.role}}"
+      >
+        <view>{{item.role === 'user' ? '我' : avatar}}</view>
+        <text selectable>{{item.content}}</text>
+      </view>
+      <view wx:if="{{hearing}}" class="call-hearing">正在识别：{{hearing}}</view>
+    </scroll-view>
+  </view>
+  <view class="call-actions">
+    <button bindtap="microphone" disabled="{{!ready || ending}}">
+      <image
+        src="{{muted ? '/assets/guide/muted.png' : '/assets/guide/microphone.png'}}"
+      />
+      <text>{{muted ? '打开麦克风' : '关闭麦克风'}}</text>
+    </button>
+    <button class="hangup" bindtap="hangup" loading="{{ending}}">
+      <image src="/assets/guide/phone.png" />
+      <text>挂断</text>
+    </button>
+    <button
+      bindtap="interrupt"
+      disabled="{{!ready || !canInterrupt || ending}}"
+    >
+      <text class="interrupt-icon">Ⅱ</text>
+      <text>打断回答</text>
+    </button>
+  </view>
+  <button
+    wx:if="{{phase === 'error' || phase === 'ended'}}"
+    class="retry-call"
+    bindtap="start"
+    disabled="{{ending}}"
+  >
+    重新拨打
+  </button>
+  <button wx:if="{{demo}}" class="call-setup" bindtap="setup">
+    查看连接步骤
+  </button>
+  <view class="call-footnote">
+    回答时暂停收音，点击“打断回答”可继续提问。离开页面将自动结束通话。
+  </view>
+</view>
+<privacy-gate />

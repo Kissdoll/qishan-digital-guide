@@ -1,0 +1,99 @@
+<demo-banner />
+<view class="page">
+  <view class="title">{{register ? '注册账号' : '欢迎回来'}}</view>
+  <view class="muted">
+    {{demo ? '演示模式：填写任意体验账号，不会在服务器注册' :
+    '与现有网页共用账号，登录后可查看本人记录'}}
+  </view>
+  <view class="card">
+    <view wx:if="{{scanReady}}" class="scan-confirmation">
+      <view class="section-title">{{scanDone ? '扫码操作完成' : '确认另一台设备登录'}}</view>
+      <view class="auth-note spaced" wx:if="{{!scanDone}}">将使用“{{scanAccount}}”登录{{scanDevice}}，请确认是您本人发起的操作。</view>
+      <view wx:if="{{scanDone}}" class="auth-note spaced">{{qrHint}}可返回原设备查看结果。</view>
+      <view wx:else>
+        <button class="primary full spaced" bindtap="approveScan" data-approved="yes" disabled="{{busy}}" loading="{{busy}}">确认登录</button>
+        <button class="secondary full spaced" bindtap="approveScan" data-approved="no" disabled="{{busy}}">取消登录</button>
+      </view>
+    </view>
+    <view wx:elif="{{qrVisible}}" class="qr-panel">
+      <view class="section-title">微信扫码登录</view>
+      <image wx:if="{{qrImage && qrState === 'pending'}}" class="login-qr" src="{{qrImage}}" mode="aspectFit" binderror="qrImageError" show-menu-by-longpress />
+      <view class="auth-note spaced">{{qrHint}}</view>
+      <view wx:if="{{qrState === 'pending'}}" class="muted small">{{qrSeconds}}秒内有效</view>
+      <button class="secondary full spaced" bindtap="showQr" disabled="{{busy}}" loading="{{busy}}">刷新登录码</button>
+      <button class="auth-link full spaced" bindtap="cancelQr">返回其他登录方式</button>
+    </view>
+    <view wx:else>
+    <view wx:if="{{scanRequest}}" class="auth-note">请先登录，随后确认是否允许原设备使用此账号。</view>
+    <view class="label">
+      {{register ? '用户名' : '账号 / 电话号码 / 邮箱'}}
+    </view>
+    <input
+      class="field"
+      value="{{identifier}}"
+      data-field="identifier"
+      bindinput="input"
+      maxlength="200"
+      placeholder="请输入账号"
+    />
+    <view wx:if="{{register}}">
+      <view class="label">电话号码</view>
+      <input
+        class="field"
+        type="number"
+        data-field="phone"
+        value="{{phone}}"
+        bindinput="input"
+        maxlength="11"
+      />
+      <view class="label">邮箱</view>
+      <input
+        class="field"
+        data-field="email"
+        value="{{email}}"
+        bindinput="input"
+        maxlength="200"
+      />
+    </view>
+    <view class="label">密码</view>
+    <input
+      class="field"
+      password
+      value="{{password}}"
+      data-field="password"
+      bindinput="input"
+      maxlength="200"
+      placeholder="请输入密码"
+    />
+    <view class="row spaced">
+      <checkbox-group bindchange="agree">
+        <label>
+          <checkbox value="accepted" checked="{{accepted}}" color="#7557d5" />
+          已阅读并同意
+        </label>
+      </checkbox-group>
+      <text class="link" bindtap="privacy">隐私说明</text>
+    </view>
+    <button
+      class="primary full spaced"
+      bindtap="submit"
+      disabled="{{busy}}"
+      loading="{{busy}}"
+    >
+      {{register ? '注册普通游客账号' : '登录'}}
+    </button>
+    <view wx:if="{{!register}}" class="wechat-options">
+      <view class="auth-divider">其他登录方式</view>
+      <button class="wechat-login full" bindtap="wechatLogin" disabled="{{busy}}" loading="{{busy}}">{{bindExisting ? '绑定账号并微信登录' : '微信一键登录'}}</button>
+      <button wx:if="{{!scanRequest}}" class="secondary full spaced" bindtap="showQr" disabled="{{busy}}">微信扫码登录</button>
+      <button class="auth-link full spaced" bindtap="toggleWeChatBinding" disabled="{{busy}}">{{bindExisting ? '取消绑定，直接微信登录' : '已有账号？绑定微信并保留原有记录'}}</button>
+      <view class="auth-note">{{bindExisting ? '请在上方填写已有账号及密码，再点击“绑定账号并微信登录”。' : '首次微信登录将创建独立游客账号，不读取微信昵称、头像或手机号。'}}</view>
+    </view>
+    <button class="secondary full spaced" bindtap="toggle" disabled="{{busy}}">
+      {{register ? '已有账号，去登录' : '没有账号，去注册'}}
+    </button>
+    </view>
+    <view wx:if="{{error}}" class="error">{{error}}</view>
+  </view>
+</view>
+<privacy-gate />

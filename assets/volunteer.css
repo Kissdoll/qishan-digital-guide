@@ -1,0 +1,78 @@
+/* 志愿者专区与个人志愿记录，所有样式限制在本功能内。 */
+#volunteer-zone {gap:18px!important;}
+#volunteer-live-config {display:none!important;}
+#volunteer-developer-sandbox {display:flex;flex-direction:column;gap:18px;}
+#volunteer-developer-sandbox [hidden] {display:none!important;}
+.vol-sandbox-note {padding:16px 20px;background:#f3f0ff;border:1px solid #e0d9f4;border-radius:14px;color:#65577e;line-height:1.8;}
+.vol-sandbox-actions {display:flex;flex-wrap:wrap;gap:12px;}
+.vol-sandbox-columns {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:start;}
+.vol-sandbox-columns > section {min-width:0;padding:20px;border:1px solid #e0dbef;border-radius:16px;background:#fcfbff;}
+.vol-sandbox-columns h2 {margin:0 0 18px;font-size:22px;color:#524277;}
+#volunteer-developer-sandbox button {padding:11px 20px;border:1px solid #d5cce9;border-radius:10px;background:#f7f5fc;color:#564178;cursor:pointer;}
+#volunteer-developer-sandbox button[aria-selected="true"],#volunteer-developer-sandbox [data-sim-send] {background:#7863c8;color:white;}
+#volunteer-developer-sandbox button:disabled {opacity:.45;cursor:default;}
+#volunteer-developer-sandbox label {display:block;font-size:14px;margin:14px 0;color:#65577e;}
+#volunteer-developer-sandbox select,#volunteer-developer-sandbox textarea {display:block;box-sizing:border-box;width:100%;margin-top:8px;padding:12px;border:1px solid #ddd6ed;border-radius:10px;background:#fff;font:inherit;}
+#volunteer-developer-sandbox [data-sim-messages] {max-height:450px;overflow:auto;}
+.vol-composer {display:flex!important;flex-wrap:nowrap!important;align-items:center!important;gap:10px!important;padding:10px!important;background:#f6f3ff!important;border:1px solid #e2dbf0!important;border-radius:34px!important;min-width:0!important;}
+#volunteer-composer > .form {flex:1 1 0!important;min-width:0!important;}
+#volunteer-draft {flex:1 1 0!important;min-width:0!important;}
+#volunteer-draft textarea,#volunteer-developer-sandbox .vol-composer textarea {width:100%!important;min-width:0!important;min-height:48px!important;max-height:160px!important;box-sizing:border-box!important;resize:none!important;margin:0!important;padding:12px 6px!important;border:0!important;box-shadow:none!important;background:transparent!important;font-size:15px!important;line-height:24px!important;}
+#volunteer-attach,#volunteer-send,#volunteer-developer-sandbox .vol-sim-attach,#volunteer-developer-sandbox .vol-composer > button {flex:0 0 48px!important;width:48px!important;height:48px!important;min-width:48px!important;padding:0!important;border:0!important;border-radius:50%!important;margin:0!important;display:flex;align-items:center;justify-content:center;background:#e8e0fb;color:#7863c8;font-size:28px!important;cursor:pointer;}
+#volunteer-attach button {height:48px!important;width:48px!important;padding:0!important;}
+#volunteer-developer-sandbox .vol-sim-attach {position:relative;overflow:hidden;}
+.vol-sim-attach input {position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;}
+#volunteer-send {font-size:0!important;background:linear-gradient(135deg,#8b5cf6,#3b82f6)!important;color:white!important;}
+#volunteer-send::after {content:'↑';font-size:28px;}
+#volunteer-composer:not(.has-text) #volunteer-send,#volunteer-developer-sandbox .vol-composer:not(.has-text) [data-sim-send] {display:none!important;}
+#volunteer-composer.has-text #volunteer-voice,#volunteer-developer-sandbox .vol-composer.has-text [data-sim-voice] {display:none!important;}
+#volunteer-composer.is-recording #volunteer-voice {display:block!important;}
+#volunteer-composer.is-recording #volunteer-send {display:none!important;}
+#volunteer-voice {flex:0 0 48px!important;width:48px!important;height:48px!important;min-width:48px!important;overflow:hidden!important;padding:0!important;border:0!important;}
+#volunteer-voice > label {position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;}
+#volunteer-voice .audio-container,#volunteer-voice .component-wrapper,#volunteer-voice .controls,#volunteer-voice .controls .wrapper {width:48px!important;height:48px!important;min-height:0!important;padding:0!important;border:0!important;}
+#volunteer-voice .controls {display:flex!important;align-items:center!important;justify-content:center!important;}
+#volunteer-voice select.mic-select,#volunteer-voice [data-testid="microphone-waveform"],#volunteer-voice [data-testid="recording-waveform"],#volunteer-voice button[aria-label="清除"] {display:none!important;}
+#volunteer-voice button.record-button,#volunteer-voice button.stop-button,#volunteer-voice button.stop-button-paused,#volunteer-voice button.pause-button,#volunteer-voice button.resume-button {flex:0 1 48px!important;width:48px!important;height:48px!important;min-width:0!important;margin:0!important;padding:0!important;border:0!important;border-radius:50%!important;font-size:0!important;background:linear-gradient(135deg,#8b5cf6,#3b82f6)!important;color:#fff!important;position:relative;}
+#volunteer-voice button.record-button::after,#volunteer-developer-sandbox [data-sim-voice]::after {content:'';display:block;width:22px;height:24px;background:white;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Crect x='9' y='2' width='6' height='12' rx='3'/%3E%3Cpath d='M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8'/%3E%3C/g%3E%3C/svg%3E") center/contain no-repeat;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);}
+#volunteer-voice button.stop-button::after,#volunteer-voice button.stop-button-paused::after {content:'■';font-size:18px;}
+#volunteer-voice button.pause-button::after {content:'Ⅱ';font-size:18px;}
+#volunteer-voice button.resume-button::after {content:'▶';font-size:18px;}
+#volunteer-voice button.stop-button::before,#volunteer-voice button.stop-button-paused::before,#volunteer-voice button.pause-button::before,#volunteer-voice button.resume-button::before {display:none!important;}
+#volunteer-developer-sandbox [data-sim-voice] {position:relative;background:linear-gradient(135deg,#8b5cf6,#3b82f6)!important;}
+.vol-message-image {display:block;width:auto;max-width:100%;max-height:360px;object-fit:contain;margin:12px 0;border-radius:12px;}
+.vol-image-preview {display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px;}
+.vol-image-preview:empty {display:none;}
+.vol-image-preview span {position:relative;}
+.vol-image-preview img {width:80px;height:80px;object-fit:contain;border-radius:8px;background:#f0edf8;}
+#volunteer-developer-sandbox .vol-image-preview button {position:absolute;right:0;top:0;padding:0;width:24px;height:24px;border-radius:50%;}
+@media(max-width:900px){.vol-sandbox-columns{grid-template-columns:minmax(0,1fr);}.vol-sandbox-columns > section{padding:14px;}}
+#volunteer-location-signal, .form:has(> #volunteer-location-signal) {display:none!important;}
+#volunteer-status, #volunteer-on-duty, #volunteer-messages, #volunteer-staff-attendance, #personal-volunteer-detail {padding:0!important;background:transparent!important;border:0!important;}
+.vol-status, .vol-duty, .vol-message {padding:22px;border:1px solid #e0dbef;border-radius:16px;background:#fff;overflow-wrap:anywhere;}
+.vol-status h3 {margin:0 0 12px;font-size:20px;color:#524277;}
+.vol-status p, .vol-duty p {line-height:1.8;font-size:14px;}
+.vol-clock {display:block;font-size:34px;font-variant-numeric:tabular-nums;color:#7863c8;letter-spacing:2px;margin:12px 0;}
+.vol-position {display:block;font-size:14px;color:#665b7b;line-height:1.9;}
+.vol-position small {display:block;font-size:12px;color:#92889d;}
+.vol-map {margin:18px 0 0;max-width:700px;}
+.vol-map svg {width:100%;height:auto;max-height:300px;}
+.vol-map figcaption, .vol-muted {color:#95899f;font-size:12px!important;line-height:1.7;}
+.vol-duty {padding:18px;margin:12px 0;}
+.vol-duty header, .vol-message header {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;}
+.vol-duty .vol-clock {font-size:20px;margin:0;}
+#volunteer-messages {max-height:560px;overflow-y:auto!important;}
+.vol-message {margin:12px 0;padding:16px 18px;background:#faf8ff;}
+.vol-message.own {background:#f0f5ff;border-color:#dce5f4;}
+.vol-message header {font-size:13px;color:#6b5a85;}
+.vol-message small {font-size:11px;color:#9a90a5;}
+.vol-message p {white-space:pre-wrap;font-size:14px;line-height:1.85;margin:10px 0 0;}
+.vol-empty {padding:24px;color:#91869f;text-align:center;}
+#volunteer-location-message {font-size:13px;color:#87759d;}
+.vol-attendance {margin-top:24px;min-width:0;}
+.vol-attendance-scroll {max-height:420px;overflow:auto;border:1px solid #e0dbef;border-radius:12px;}
+.vol-attendance table {width:100%;border-collapse:collapse;font-size:14px;background:#fff;}
+.vol-attendance th,.vol-attendance td {padding:12px 16px;text-align:left;border-bottom:1px solid #eee8f5;white-space:nowrap;}
+.vol-attendance th {position:sticky;top:0;background:#f3effb;color:#65577e;z-index:1;}
+.vol-attendance td .vol-clock {display:inline;font-size:14px;letter-spacing:0;margin:0;}
+@media(max-width:640px) {.vol-status,.vol-duty,.vol-message{padding:16px;}.vol-clock{font-size:30px;}.vol-message header{align-items:flex-start;flex-direction:column;}}

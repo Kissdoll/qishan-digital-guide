@@ -4,6 +4,7 @@
 
 from typing import List, Dict, Tuple
 import re
+from src.utils.route_store import list_routes as current_routes, preferences as current_preferences
 
 # ===========================================================================
 # 关键词表 —— 全项目唯一一份，改这里即可。
@@ -20,6 +21,14 @@ import re
 # ===========================================================================
 
 MIN_KEYWORD_LEN = 2
+
+
+def current_attraction_keywords():
+    from src.utils.scenic_sites import is_legacy, managed_content
+    if is_legacy() and not managed_content():
+        return ATTRACTION_KEYWORDS
+    from src.utils.scenic_map_data import load_all_spots
+    return {s['name']: list(dict.fromkeys([s['name'], *s.get('aliases', [])])) for s in load_all_spots()}
 
 INTEREST_KEYWORDS = {
     "历史文化": ["历史", "北宋", "南宋", "宋代", "明代", "千年", "古刹", "渊源", "传承", "文化",
@@ -206,7 +215,8 @@ def match_keywords(text, table=None):
     return hits
 
 # ===========================================================================
-# 主题路线表 —— 全项目唯一一份路线数据。
+# 首次运行的默认主题路线。运行时统一读取 current_routes()，后台保存的数据
+# 位于 data/tour_routes.json；此表只作为尚未保存时的初始资料。
 #
 # 依据：《旗山万佛寺数字人项目素材文档》4.2「主题路线数据（绑定讲解话术）」，
 # 文档里共四条，四条全收：
@@ -357,7 +367,7 @@ def route_recommendations():
     scenic_map_data.parse_attractions 从地图反解景点表完全相同 —— 权威源只留一份。
     它必须在 ATTRACTION_RECOMMENDATIONS 字面量**之前**定义（模块级求值顺序）。
     """
-    return [{"name": route_display_name(r), "reason": route_reason(r)} for r in ROUTES]
+    return [{"name": route_display_name(r), "reason": route_reason(r)} for r in current_routes()]
 
 
 def routes_for_map():
@@ -379,17 +389,17 @@ def routes_for_map():
         "transport": list(INTEREST_KEYWORDS["交通攻略"]),
         "routes": [{"id": r["id"], "name": r["name"], "label": route_display_name(r),
                     "alias": list(r.get("aliases") or []),
-                    "stops": [s["spot"] for s in r["stops"]]} for r in ROUTES],
+                    "stops": [s["spot"] for s in r["stops"]]} for r in current_routes()],
     }
 
 
 def is_route_name(name):
     """推荐项是不是一条主题路线（而不是景点 / 服务指路项）。给聊天气泡挑图标用。"""
-    return name in {route_display_name(r) for r in ROUTES}
+    return name in {route_display_name(r) for r in current_routes()}
 
 
 # ===========================================================================
-# 本次游览偏好 —— 登录后那张「今天想怎样游万佛寺？」浮层上的四张卡
+# 默认游览偏好及初始顺序；运行时读取 current_preferences()。
 #
 # 四张卡 = 四条主题路线，**一对一**，不重不漏。表里只写「怎么称呼这个取向」，
 # 路线本身一个字段都不复制 —— 卡上的路线名、站数、时长全由 route_id 现算
@@ -448,7 +458,7 @@ NO_ROUTE = 'none'
 
 def find_route(route_id):
     """按 id 取一条路线，取不到返回 None（探测口径，不抛异常）。"""
-    for r in ROUTES:
+    for r in current_routes():
         if r["id"] == route_id:
             return r
     return None
@@ -470,8 +480,8 @@ def chat_route_choice(message):
             continue
         target = match.group(1)
         hits = []
-        for route in ROUTES:
-            pref = next((p for p in VISIT_PREFERENCES if p['route_id'] == route['id']), {})
+        for route in current_routes():
+            pref = visit_preference(route['id']) or {}
             names = [route['name'], route['id'], pref.get('title', '')] + route.get('aliases', [])
             if any(target.startswith(name) for name in names if name):
                 hits.append(route['id'])
@@ -492,7 +502,7 @@ def visit_preference(route_id):
     （地图高亮认的也是它），所以查询键必须和传输键是同一个，否则中间要再套一层
     映射，那一层就是漂移面。
     """
-    for p in VISIT_PREFERENCES:
+    for p in current_preferences():
         if p["route_id"] == route_id:
             return p
     return None
@@ -651,11 +661,19 @@ def detect_interests(user_message: str, history: List[Dict] = None) -> List[Tupl
 
 def get_recommendations(interests: List[Tuple[str, float]], top_n: int = 4) -> List[Dict]:
     """根据兴趣返回推荐景点列表"""
+    from src.utils.scenic_sites import is_legacy, managed_content
+    if not is_legacy() or managed_content():
+        from src.utils.scenic_map_data import load_all_spots
+        if any(category == '游览路线' for category, _ in interests):
+            return [{**r, 'category': '游览路线'} for r in route_recommendations()][:top_n]
+        return [dict(name=s['name'], reason=s.get('desc', ''), category=interests[0][0])
+                for s in load_all_spots()][:top_n] if interests else []
     seen = set()
     result = []
     for category, confidence in interests:
         if category in ATTRACTION_RECOMMENDATIONS:
-            for attr in ATTRACTION_RECOMMENDATIONS[category]:
+            items = route_recommendations() if category == '游览路线' else ATTRACTION_RECOMMENDATIONS[category]
+            for attr in items:
                 if attr["name"] not in seen:
                     seen.add(attr["name"])
                     result.append({**attr, "category": category})
@@ -737,7 +755,8 @@ def detect_routes(user_message):
         return []
 
     named = []
-    for r in ROUTES:
+    routes = current_routes()
+    for r in routes:
         keys = [r["name"]] + list(r.get("aliases") or [])
         if any(k.lower() in text for k in keys if len(k) >= MIN_KEYWORD_LEN):
             named.append((r, "name"))
@@ -747,8 +766,8 @@ def detect_routes(user_message):
     if any(k in text for k in TRANSPORT_KEYWORDS if len(k) >= MIN_KEYWORD_LEN):
         return []
 
-    if any(k in text for k in ROUTE_INTENT_KEYWORDS if len(k) >= MIN_KEYWORD_LEN):
-        return [(ROUTES[0], "intent")]
+    if routes and any(k in text for k in ROUTE_INTENT_KEYWORDS if len(k) >= MIN_KEYWORD_LEN):
+        return [(routes[0], "intent")]
     return []
 
 
@@ -775,6 +794,8 @@ def build_route_prompt(route_hits):
     lines = [
         "【本轮路线任务 —— 请带游客按顺序走一遍这条路线】",
         f"路线：{route_display_name(route)}　适合：{route['target']}　共 {n} 站",
+        f"路线简介：{route.get('intro', '')}",
+        f"游览建议：{route.get('advice', '')}",
         "站点（**必须按下面这个顺序讲**）：",
     ]
     lines += [f"第 {i} 站 · {route_stop_label(s)}：{s['tip']}" for i, s in enumerate(stops, 1)]

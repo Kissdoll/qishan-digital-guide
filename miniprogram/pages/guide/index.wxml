@@ -1,0 +1,264 @@
+<demo-banner />
+<view class="guide-page">
+  <view class="workspace-header">
+    <button class="menu-toggle" bindtap="openMenu" aria-label="打开板块导航">
+      <image src="/assets/guide/menu.png" />
+    </button>
+    <view class="workspace-heading">
+      <view class="workspace-eyebrow">我的导览空间 /</view>
+      <view class="workspace-title">AI 数字导游</view>
+    </view>
+    <button class="profile-button" bindtap="profile" aria-label="个人中心">
+      <image src="/assets/guide/profile.png" />
+    </button>
+  </view>
+  <view class="guide-workspace">
+    <view class="avatar-panel">
+      <view class="panel-title">数字人形象</view>
+      <view class="setting avatar-picker">
+        <view class="setting-label">选择形象</view>
+        <picker
+          range="{{avatars}}"
+          value="{{avatarIndex}}"
+          data-field="avatar"
+          bindchange="pickSetting"
+          disabled="{{busy || savingSettings}}"
+        >
+          <view class="setting-value">
+            <text>{{settings.avatar || '导游小灵（Live2D 实时）'}}</text>
+            <text class="chevron">⌄</text>
+          </view>
+        </picker>
+      </view>
+      <view class="avatar-stage">
+        <image
+          wx:if="{{poster}}"
+          class="avatar-poster"
+          src="{{poster}}"
+          mode="aspectFill"
+        />
+        <view wx:else class="avatar-missing">当前形象暂无预览</view>
+        <view class="avatar-nameplate">{{avatarName}}</view>
+        <view class="avatar-preview-label">
+          <text class="status-dot" />
+          静态预览
+        </view>
+      </view>
+      <view class="speech-settings">
+        <view class="setting">
+          <view class="setting-label">讲解语言</view>
+          <picker
+            range="{{languages}}"
+            range-key="label"
+            value="{{languageIndex}}"
+            data-field="language"
+            bindchange="pickSetting"
+            disabled="{{busy || savingSettings}}"
+          >
+            <view class="setting-value">
+              <text>{{languages[languageIndex].label || '普通话'}}</text>
+              <text class="chevron">⌄</text>
+            </view>
+          </picker>
+        </view>
+        <view class="setting">
+          <view class="setting-label">语音音色</view>
+          <picker
+            range="{{voices}}"
+            range-key="label"
+            value="{{voiceIndex}}"
+            data-field="voice"
+            bindchange="pickSetting"
+            disabled="{{busy || savingSettings}}"
+          >
+            <view class="setting-value">
+              <text>{{voices[voiceIndex].label || '景区默认音色'}}</text>
+              <text class="chevron">⌄</text>
+            </view>
+          </picker>
+        </view>
+        <view class="setting model-setting">
+          <view class="setting-label">AI 模型</view>
+          <view class="setting-value">
+            <text>千问 Qwen</text>
+            <text class="model-tag">景区默认</text>
+          </view>
+        </view>
+      </view>
+      <view wx:if="{{settingsChanged}}" class="save-settings-row">
+        <text>讲解设置尚未保存</text>
+        <button
+          bindtap="saveSettings"
+          loading="{{savingSettings}}"
+          disabled="{{busy || savingSettings}}"
+        >
+          保存设置
+        </button>
+      </view>
+    </view>
+    <view class="chat-panel" id="guide-chat">
+      <view class="conversation-shell">
+        <view class="chat-toolbar">
+          <button bindtap="history" aria-label="历史记录">
+            <image src="/assets/guide/history.png" />
+          </button>
+          <button bindtap="call" aria-label="语音通话">
+            <image src="/assets/guide/phone.png" />
+          </button>
+          <button
+            bindtap="toggleMute"
+            aria-label="{{muted ? '取消静音' : '静音'}}"
+          >
+            <image
+              src="{{muted ? '/assets/guide/muted.png' : '/assets/guide/speaker.png'}}"
+            />
+          </button>
+        </view>
+        <scroll-view
+          class="conversation"
+          scroll-y
+          scroll-into-view="{{scrollTarget}}"
+          scroll-with-animation
+        >
+          <view wx:if="{{!messages.length}}" class="welcome">
+            <image class="welcome-icon" src="/assets/guide/welcome.png" />
+            <view class="welcome-title">
+              {{site.welcome_title || '欢迎使用 传图问导游'}}
+            </view>
+            <view class="welcome-text">
+              {{site.welcome_text ||
+              '上传图片或语音提问，开启你的旅行咨询之旅'}}
+            </view>
+          </view>
+          <view
+            wx:for="{{messages}}"
+            wx:key="id"
+            id="{{item.id}}"
+            class="message {{item.role}}"
+          >
+            <view class="speaker">
+              {{item.role === 'user' ? '我' : avatarName}}
+            </view>
+            <image
+              wx:if="{{item.image}}"
+              src="{{item.image}}"
+              class="question-image"
+              mode="widthFix"
+            />
+            <text selectable class="message-text">{{item.content}}</text>
+            <button
+              wx:if="{{item.role === 'assistant'}}"
+              class="read"
+              data-index="{{index}}"
+              bindtap="speak"
+            >
+              朗读回复
+            </button>
+          </view>
+          <view wx:if="{{busy}}" class="thinking">正在为您整理讲解…</view>
+        </scroll-view>
+      </view>
+      <view class="popular-questions">
+        <view class="popular-heading">
+          <text>推荐提问</text>
+          <button bindtap="newChat" disabled="{{busy}}">开启新对话</button>
+        </view>
+        <button
+          wx:for="{{prompts}}"
+          wx:key="*this"
+          data-text="{{item}}"
+          bindtap="prompt"
+          disabled="{{busy}}"
+        >
+          {{item}}
+          <text>↗</text>
+        </button>
+      </view>
+      <view wx:if="{{error}}" class="error">{{error}}</view>
+      <view wx:if="{{image}}" class="attachment">
+        <image src="{{image}}" mode="aspectFill" />
+        <button bindtap="removeImage" disabled="{{busy}}">移除图片 ×</button>
+      </view>
+      <view class="chat-input-row">
+        <button
+          class="upload-button"
+          bindtap="chooseImage"
+          disabled="{{busy || recording}}"
+          aria-label="上传图片"
+        >
+          ＋
+        </button>
+        <textarea
+          class="guide-input"
+          value="{{text}}"
+          bindinput="input"
+          placeholder="{{recording ? '正在录音，点击右侧结束' : '在这里输入您的问题…'}}"
+          maxlength="2000"
+          fixed="{{false}}"
+          adjust-position
+          cursor-spacing="20"
+          disabled="{{busy || recording}}"
+          show-confirm-bar="{{false}}"
+        />
+        <button
+          wx:if="{{text || image}}"
+          class="send-button"
+          bindtap="send"
+          loading="{{busy}}"
+          disabled="{{busy || recording}}"
+          aria-label="发送"
+        >
+          ↑
+        </button>
+        <button
+          wx:else
+          class="microphone-button {{recording ? 'recording' : ''}}"
+          bindtap="record"
+          disabled="{{busy}}"
+          aria-label="{{recording ? '结束录音' : '语音输入'}}"
+        >
+          <view wx:if="{{recording}}" class="record-stop" />
+          <image wx:else src="/assets/guide/microphone.png" />
+        </button>
+      </view>
+      <view class="chat-note">AI生成内容，请结合景区现场公告核实</view>
+    </view>
+  </view>
+</view>
+<view wx:if="{{drawer}}" class="drawer-shade" bindtap="closeMenu" />
+<view wx:if="{{drawer}}" class="navigation-drawer">
+  <view class="drawer-brand">
+    <view class="brand-mark"><image src="/assets/guide/temple.png" /></view>
+    <view>
+      <view class="brand-name">{{site.name}}</view>
+      <view class="brand-english">AI SCENIC GUIDE</view>
+    </view>
+    <button bindtap="closeMenu" aria-label="收起导航">≡</button>
+  </view>
+  <view class="drawer-caption">板块导航</view>
+  <button class="drawer-link current" data-page="guide" bindtap="navigate">
+    <image src="/assets/guide/nav-guide.png" />
+    AI 数字导游
+  </button>
+  <button class="drawer-link" data-page="map" bindtap="navigate">
+    <image src="/assets/tab-map.png" />
+    景区地图
+  </button>
+  <button class="drawer-link" data-page="routes" bindtap="navigate">
+    <image src="/assets/guide/route.png" />
+    游览偏好
+  </button>
+  <button class="drawer-link" data-page="reviews" bindtap="navigate">
+    <image src="/assets/tab-reviews.png" />
+    游客评论区
+  </button>
+  <button
+    class="drawer-link personal-link"
+    data-page="profile"
+    bindtap="navigate"
+  >
+    <image src="/assets/tab-profile.png" />
+    个人中心
+  </button>
+</view>
+<privacy-gate />

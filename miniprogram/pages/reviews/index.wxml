@@ -1,0 +1,107 @@
+<demo-banner />
+<view class="page">
+  <view class="title">游客评论</view>
+  <view class="muted">分享游览体验，昵称已作隐藏处理</view>
+  <view wx:if="{{synthetic}}" class="muted small spaced">
+    已同步网页游客端演示评价；当前互动只保存在本机。
+  </view>
+  <picker range="{{choices}}" value="{{choice}}" bindchange="change">
+    <view class="field spaced">{{choices[choice]}} ▾</view>
+  </picker>
+  <view class="row between spaced">
+    <text>共{{total}}条评价</text>
+    <text class="pill">
+      {{total ? '均分 ' + average + ' / 5' : '暂无评分'}}
+    </text>
+  </view>
+  <view wx:if="{{error}}" class="error">{{error}}</view>
+  <view wx:if="{{!items.length}}" class="empty">
+    还没有评论，来分享第一条吧
+  </view>
+  <view wx:for="{{items}}" wx:key="id" class="card">
+    <view class="review-meta">
+      <text class="review-author">{{item.author}}</text>
+      <star-rating
+        class="review-rating"
+        value="{{item.rating}}"
+        readonly
+        compact
+      />
+      <text class="review-date muted">{{item.timestamp}}</text>
+    </view>
+    <text selectable>{{item.comment}}</text>
+    <view class="row spaced">
+      <button
+        class="secondary small"
+        data-id="{{item.id}}"
+        data-vote="up"
+        bindtap="vote"
+      >
+        点赞 {{item.up}}
+      </button>
+      <button
+        class="secondary small"
+        data-id="{{item.id}}"
+        data-vote="down"
+        bindtap="vote"
+      >
+        差评 {{item.down}}
+      </button>
+      <button
+        class="secondary small"
+        data-id="{{item.id}}"
+        bindtap="toggleReply"
+      >
+        回复 {{item.replies.length}}
+      </button>
+    </view>
+    <view wx:if="{{replyTo === item.id}}" class="spaced">
+      <view
+        wx:for="{{item.replies}}"
+        wx:key="id"
+        wx:for-item="reply"
+        class="reply"
+      >
+        <text class="muted">{{reply.author}}：</text>
+        <text>{{reply.comment}}</text>
+      </view>
+      <textarea
+        value="{{replyText}}"
+        bindinput="replyInput"
+        class="field"
+        maxlength="500"
+        placeholder="写下回复"
+      />
+      <button class="primary spaced" data-id="{{item.id}}" bindtap="reply">
+        发送回复
+      </button>
+    </view>
+  </view>
+  <view class="pagination">
+    <button bindtap="previous" disabled="{{page <= 1}}">上一页</button>
+    <text>{{page}} / {{pages || 1}}</text>
+    <button bindtap="next" disabled="{{page >= pages}}">下一页</button>
+  </view>
+  <view class="card">
+    <view class="section-title">分享我的体验</view>
+    <star-rating value="{{rating}}" bindchange="score" />
+    <textarea
+      class="field spaced"
+      maxlength="500"
+      value="{{comment}}"
+      bindinput="input"
+      placeholder="写下您的游览体验（2～500字）"
+    />
+    <button
+      class="primary full spaced"
+      bindtap="publish"
+      disabled="{{busy}}"
+      loading="{{busy}}"
+    >
+      发表评论
+    </button>
+    <view class="muted small spaced">
+      评论沿用景区现有审核流程，通过后公开。
+    </view>
+  </view>
+</view>

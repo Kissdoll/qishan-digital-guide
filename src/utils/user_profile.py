@@ -11,8 +11,7 @@
      画像永远读不出来而且不报错。本模块自带 _load_all/_save_all。
 
   2. 写入与 data_store 的对话日志是**两个不同的文件**，各持各的锁。
-     本模块不引入后台线程：所有写入都发生在对话主流程的同步路径上，
-     所以「单进程、每次一人写」这个前提成立，不存在两处同时写同一文件。
+     普通问答和语音通话可并发，画像的读改写共用一把可重入锁。
 
 打分策略（为什么不直接用 recommendation.detect_interests 的输出累加）:
   detect_interests 的置信度是 `命中数 / 该类关键词总数 × 3`，分母逐类不同，
@@ -25,7 +24,7 @@
 import os
 import json
 from datetime import datetime
-from threading import Lock
+from threading import RLock
 
 from src.utils.recommendation import INTEREST_KEYWORDS, match_keywords
 
@@ -33,7 +32,7 @@ from src.utils.recommendation import INTEREST_KEYWORDS, match_keywords
 DATA_DIR = os.path.join(os.path.dirname(__file__), '..', '..', 'data')
 PROFILE_FILE = 'user_profiles.json'
 
-_w_lock = Lock()
+_w_lock = RLock()
 
 MAX_RECENT_QUESTIONS = 50        # 每个用户保留的最近提问条数，超出丢最旧的
 MIN_QUESTIONS_FOR_PROFILE = 3    # 提问数少于此值不展示、不注入 prompt
@@ -59,7 +58,8 @@ def _ensure_dir():
 
 def _load_all():
     """读整个 user_profiles.json。文件缺失或损坏一律返回 {}。"""
-    path = os.path.join(DATA_DIR, PROFILE_FILE)
+    from src.utils.scenic_sites import scoped_path
+    path = str(scoped_path(os.path.join(DATA_DIR, PROFILE_FILE)))
     if not os.path.exists(path):
         return {}
     try:
@@ -78,7 +78,9 @@ def _save_all(profiles):
     所有用户的画像**静默清零**。原子替换把最坏后果限制为「丢掉最后一次写入」。
     """
     _ensure_dir()
-    path = os.path.join(DATA_DIR, PROFILE_FILE)
+    from src.utils.scenic_sites import scoped_path
+    path = str(scoped_path(os.path.join(DATA_DIR, PROFILE_FILE)))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with _w_lock:
         tmp = path + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
@@ -138,6 +140,12 @@ def record_question(username, user_message):
     **每个类别一道题最多计 1 次** —— 用户粘一段长文本把所有类别都提一遍，
     也不会把任何一个类别刷爆。这是画像不被单条噪声带偏的主要防线。
     """
+    # 通话与普通问答可以并发；读改写必须持有同一把锁，避免覆盖别人的画像。
+    with _w_lock:
+        return _record_question(username, user_message)
+
+
+def _record_question(username, user_message):
     if not username:
         return None
     from src.utils.data_store import is_greeting_only
@@ -178,6 +186,29 @@ def interest_weights(profile):
         return []
     return sorted(((cat, n / total) for cat, n in counts.items()),
                   key=lambda kv: kv[1], reverse=True)
+
+
+def interest_breakdown(profile):
+    """展示用的兴趣分布：**全部**类别都列出来，一次都没命中的占 0%。
+
+    `interest_weights` 只返回命中过的类别（和为 1，推荐合并与 top-3 注入都用它，
+    语义不能改）。后台「兴趣分布」表要让人看见「哪些方向是空的」，所以这里把
+    INTEREST_KEYWORDS 的每一类都铺开；占比分母仍是全部命中题数，因此 0 次
+    的类别占比就是 0。
+
+    排序：题数降序；同题数保持词表原顺序（sort 稳定，且显式带上词表下标，
+    免得将来换成别的排序实现时 0 的那一整段顺序悄悄变掉）。
+    画像里若残留**词表之外**的旧类别（关键词表改版前的数据），也一并列出，
+    不静默丢 —— 后台数字对不上时排查看得见比看不见好。
+    返回 [(类别, 占比, 题数)]。
+    """
+    counts = (profile or {}).get('category_counts') or {}
+    total = sum(counts.values())
+    order = {cat: i for i, cat in enumerate(INTEREST_KEYWORDS)}
+    cats = list(INTEREST_KEYWORDS) + [c for c in counts if c not in INTEREST_KEYWORDS]
+    rows = [(cat, counts.get(cat, 0)) for cat in cats]
+    rows.sort(key=lambda kv: (-kv[1], order.get(kv[0], len(order))))
+    return [(cat, n / total if total > 0 else 0.0, n) for cat, n in rows]
 
 
 def merge_interests(current, profile, alpha=0.7):
@@ -288,15 +319,16 @@ def maybe_summarize(username, llm, every=SUMMARY_EVERY, force=False):
 
     # 重新读一次再写：总结这几秒里用户可能又问了新问题，
     # 直接写回开头那份旧快照会把那些累加结果覆盖掉。
-    profiles = _load_all()
-    profile = profiles.get(username)
-    if not profile:
-        return False
-    profile['summary'] = summary[:300]
-    profile['summary_at_count'] = profile.get('question_count', 0)
-    profile['updated_at'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    profiles[username] = profile
-    _save_all(profiles)
+    with _w_lock:
+        profiles = _load_all()
+        profile = profiles.get(username)
+        if not profile:
+            return False
+        profile['summary'] = summary[:300]
+        profile['summary_at_count'] = profile.get('question_count', 0)
+        profile['updated_at'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        profiles[username] = profile
+        _save_all(profiles)
     print(f'[画像] 已更新 {username} 的画像总结（{len(summary)} 字）')
     return True
 
@@ -331,9 +363,10 @@ def clear_profile(username):
     """删除某个用户的画像，返回是否真的删掉了东西（隐私出口）。"""
     if not username:
         return False
-    profiles = _load_all()
-    if username not in profiles:
-        return False
-    del profiles[username]
-    _save_all(profiles)
+    with _w_lock:
+        profiles = _load_all()
+        if username not in profiles:
+            return False
+        del profiles[username]
+        _save_all(profiles)
     return True

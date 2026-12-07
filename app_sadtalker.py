@@ -93,12 +93,16 @@ from pydub import AudioSegment
 import gradio as gr
 from src.gradio_demo import SadTalker
 from src.utils.text2speech import TTSTalker
-from src.utils import avatar_voices, visit_planner, chat_history
+from src.utils import avatar_voices, visit_planner, chat_history, live2d_avatars
 from src.utils.personal_home import home_html
 from src.utils import personal_home as personal_settings
 from src.utils.personal_center_ui import build_personal_center, choose_avatar, choose_language, update_profile
+from src.utils.voice_admin_ui import build_voice_admin
 from src.utils.work_feedback import build_work_feedback_panel
+from src.utils.volunteer_ui import build_volunteer_panel
 from src.utils.popular_questions import top_questions
+from src.utils.followup_questions import FOLLOWUP_PROMPT, split_reply, questions_from_history
+from src.utils.voice_call import VoiceRegistry, VoiceEngine, install_voice_routes
 from src.utils.llm_talker import LLMTalker, LLMNetworkError
 from src.utils.data_store import (log_chat, update_chat_log, backfill_render_ms,
                                    get_chat_stats, get_chat_logs, count_chat_logs,
@@ -118,7 +122,7 @@ from src.utils.recommendation import (detect_interests, get_recommendations,
                                        build_script_personalization,
                                        ensure_route_recommended, is_route_name,
                                        strip_route_recommendations,
-                                       routes_for_map, VISIT_PREFERENCES,
+                                       routes_for_map, current_preferences, current_attraction_keywords,
                                        visit_preference, visit_option_summary,
                                        build_visit_preference_prompt,
                                        NO_ROUTE, resolve_route_hits, chat_route_choice, apply_chat_route_choice)
@@ -126,12 +130,14 @@ from src.utils.scenic_spots import (find_spots, image_for, spot_images,
                                     spot_search_order, should_skip_spot,
                                     MAX_SPOT_IMAGES)
 from src.utils.scenic_map_data import attraction_names
-from src.utils.scenic_facts import SCENIC_FACTS_PROMPT, SCENIC_TAIL_GUARD, get_scenic_facts_prompt
+from src.utils.scenic_facts import SCENIC_FACTS_PROMPT, SCENIC_TAIL_GUARD, get_scenic_facts_prompt, get_scenic_tail_guard
+from src.utils import scenic_sites
+from src.utils.scenic_sites import scenic_request
 from src.utils.user_profile import (get_profile, record_question, maybe_summarize,
                                     build_profile_prompt, merge_interests,
                                     list_profiles, clear_profile, has_profile,
-                                    interest_weights, SUMMARY_EVERY,
-                                    MIN_QUESTIONS_FOR_PROFILE)
+                                    interest_weights, interest_breakdown,
+                                    SUMMARY_EVERY, MIN_QUESTIONS_FOR_PROFILE)
 
 # 全局实例
 SADTALKER_INSTANCE = None
@@ -163,11 +169,8 @@ _L2D_MODELS_END = '/*__L2D_MODELS_END__*/'
 _ROUTES_START = '/*__ROUTES_START__*/'
 _ROUTES_END = '/*__ROUTES_END__*/'
 
-# 「导游小灵」是「选择形象」下拉框里的一个**特殊选项**，它不对应 avatars/ 下的任何文件，
-# 代表实时 Live2D 形象。一旦选中它，chat_handler 就不再要照片、下方视频模块也隐藏。
-# 用常量而不是到处写字面量：chat_handler、下拉框初值、后台刷新三处必须完全一致，
-# 写错一处就会表现成「明明选了小灵，系统却当成照片形象去找文件，找不到就拒绝回答」。
-_LIVE2D_CHOICE = "导游小灵（Live2D 实时）"
+# 默认形象的旧名称保留，用于兼容已保存的偏好。实时形象名单统一来自 live2d_avatars。
+_LIVE2D_CHOICE = live2d_avatars.DEFAULT
 
 # 个性化导览推荐。2026-09-18 按需求去掉前台的勾选框，改为**恒定开启**。
 #
@@ -242,18 +245,15 @@ _allow_dir(_ASSETS_DIR)
 
 
 def _device_is_mobile(device_raw):
-    """浏览器报回来的 device_state 是不是 'mobile'。
-
-    服务端看不见视口，所以「这是不是手机」只能由浏览器算一次报回来
-    （demo.load 那行 js，判据的注释写在 login_btn.click 上方）。
-    这个函数只做一件事：**认不出来就当桌面**。
-
-    宁可多给一个管理后台，也不要连桌面端的管理员都进不去 —— 这个值空着有两条
-    现实路径：load 那行还没跑完用户就点了登录；或者将来有人把它删了。
-    （放模块级是为了让 check_scenic_alignment 能直接调它 —— 它的三条输入
-     空值 / 手机 / 桌面 都得有一条断言盯着。）
-    """
+    """识别登录回调已综合浏览器检测和请求头得到的设备类型。"""
     return str(device_raw or '').strip() == 'mobile'
+
+
+_LOGIN_DEVICE_EXPRESSION = """((/Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(navigator.userAgent)
+    || (navigator.userAgentData && navigator.userAgentData.mobile)
+    || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+    || (window.matchMedia('(max-width: 1024px)').matches
+        && window.matchMedia('(pointer: coarse)').matches)) ? 'mobile' : 'desktop')"""
 
 
 def _route_hider_js(hide):
@@ -292,6 +292,13 @@ def _build_scenic_map_html(height=836):
     # 解析的；而 allowed_paths 是相对 __file__ 的。两者不一致时拿到的是 403 而不是
     # 404，非常难查。启动数字导游.bat 里有 cd /d "%~dp0" 所以没问题，但 launcher.py
     # 不会切目录 —— 这里主动喊一声。
+    site = scenic_sites.get_site()
+    if not scenic_sites.is_legacy() or site.get('content_managed'):
+        from src.utils.scenic_map_data import load_all_spots
+        from src.utils.scenic_site_map import pending_map
+        spots = load_all_spots()
+        if not any(s.get('geo') or (s.get('px') and site.get('guide_image')) for s in spots):
+            return pending_map(site, spots)
     if not os.path.exists(os.path.join(os.getcwd(), 'assets', 'scenic_map.html')):
         print(f'[地图] 警告：当前工作目录不是项目根目录，/file=assets/... 会返回 403。'
               f' 当前 cwd={os.getcwd()}，应为 {_HERE}')
@@ -316,12 +323,17 @@ def _build_scenic_map_html(height=836):
     src = re.sub(r'const ATTRACTIONS\s*=\s*\[.*?\]\s*;',
                  lambda _: 'const ATTRACTIONS = ' + data_js + ';', src, count=1, flags=re.S)
 
+    # 地图列表评分：首次打开即带当前汇总；后续由独立信号更新，避免重建地图。
+    from src.utils.map_ratings import spot_ratings
+    ratings_js = _json.dumps(spot_ratings(), ensure_ascii=False).replace('<', '\\u003c')
+    src = src.replace('let SPOT_RATINGS = {};', 'let SPOT_RATINGS = ' + ratings_js + ';', 1)
+
     # 关键词表整段替换成 recommendation.py 里的那一份。全项目只有一份词表，
     # 地图页的问答联动才不会和后台画像、当前兴趣检测慢慢走样。
     # （地图文件里留的副本只在单独双击打开调试时生效。）
     src = _inject_between(src, _AKW_START, _AKW_END,
                           'const ATTRACTION_KEYWORDS = '
-                          + _json.dumps(ATTRACTION_KEYWORDS, ensure_ascii=False, indent=2) + ';')
+                          + _json.dumps(current_attraction_keywords(), ensure_ascii=False, indent=2) + ';')
 
     # 路线数据同理注入（数字人讲哪条路线 → 地图左边哪几个站点亮）。
     # 这里**多做一次标记存在性检查**，是这个注入点和上面两个不同的地方：
@@ -350,6 +362,10 @@ def _build_scenic_map_html(height=836):
         print('[地图] 提示：没有天地图 key。设环境变量 TIANDITU_TK，或把 key 写进 '
               'assets/scenic_map.key（已被 .gitignore 排除）。地图页只显示降级提示，不显示底图。')
 
+    if not scenic_sites.is_legacy() or site.get('content_managed'):
+        from src.utils.scenic_site_map import configure_map
+        src = configure_map(src, site, records)
+
     # 属性值转义：& < > " ' 全转。浏览器解析属性时会做一次实体解码，srcdoc 拿到的
     # 就是原文，往返无损。这里不能用 urllib.parse.quote —— srcdoc 要的是 HTML 实体，
     # 不是百分号编码。
@@ -357,7 +373,8 @@ def _build_scenic_map_html(height=836):
     # 刻意不写 src 属性（有 srcdoc 时 src 本来也会被忽略），也刻意不加 sandbox：
     # 一旦加了 sandbox 又没带 allow-same-origin，iframe 就变成不透明 origin，
     # /file= 的 fetch 会变成跨域请求、parent.document 也会直接抛 SecurityError。
-    return (f'<iframe title="景区地图" srcdoc="{_html.escape(src, quote=True)}" '
+    from src.utils.scenic_site_map import site_information
+    return site_information(site) + (f'<iframe title="景区地图" allowfullscreen allow="fullscreen" srcdoc="{_html.escape(src, quote=True)}" '
             f'style="width:100%;height:{height}px;border:0;display:block"></iframe>')
 
 
@@ -376,25 +393,11 @@ def _discover_live2d_models():
         return []
 
 
-def _build_live2d_html(height=460):
-    """读 assets/live2d.html，注入模型清单，转义后作为 srcdoc 交给 gr.HTML。
+def _build_live2d_html(height=460, avatar_name=_LIVE2D_CHOICE, preview=False):
+    """为选中的形象注入唯一模型和名称，返回 srcdoc iframe。
 
-    srcdoc / iframe / 不加 sandbox / utf-8-sig 这些的理由与 _build_scenic_map_html
-    完全一致，那里已经写透了，此处不再重复。只说这个页面特有的两点：
-
-    1. **模型清单必须由 Python 注入，不能写死在 HTML 里。** 否则「加一个模型」
-       就变成「拷目录 + 手改 HTML + 别忘了改对」，而漏改的表现是页面永远只显示
-       第一个模型 —— 不会报错，只会让人以为新模型有问题。现在拷目录即可生效。
-
-    2. **没扫到模型也照常渲染页面**，不在这里提前返回错误。页面自己有一个
-       说明「把模型放到 models/<名字>/」的浮层，比在这里拼一句 HTML 清楚得多。
-
-       注意这两个函数都是在 **Blocks 构造期**被调用的，值会被烘进组件的初始
-       config —— 所以中途往 models/ 里拷了新模型要**重启应用**才认得到，光刷新
-       页面不行。这与 scenic_map.html 的行为一致（那个也是构造期读文件）。
-
-    调用点在 sadtalker_demo() 里、模型预加载【之后】—— 任何异常都会让用户干等
-    十几秒之后看到一个 traceback。所以这里只降级，不抛。
+    切换 Live2D 时更新 iframe，避免多个形象都加载清单中的第一个模型。
+    缺少模型时交给模板展示加载提示，不回退为另一个人物。
     """
     # 同 _build_scenic_map_html：/file= 按 cwd 解析、allowed_paths 按 __file__ 解析，
     # 两者不一致时拿到的是 403 而不是 404。启动数字导游.bat 里有 cd /d "%~dp0"，
@@ -410,13 +413,18 @@ def _build_live2d_html(height=460):
         return (f"<div style='padding:24px;color:#b71c1c;font-size:14px'>"
                 f"实时数字人未就绪：读取 assets/live2d.html 失败（{type(e).__name__}）。</div>")
 
-    models = _discover_live2d_models()
+    spec = live2d_avatars.AVATARS.get(live2d_avatars.canonical_name(avatar_name))
+    models = [spec['model']] if spec and spec['model'] in _discover_live2d_models() else []
     if _L2D_MODELS_START in src and _L2D_MODELS_END in src:
         src = _inject_between(src, _L2D_MODELS_START, _L2D_MODELS_END,
                               'const MODELS = ' + _json.dumps(models, ensure_ascii=False) + ';')
         print(f'[Live2D] 模型清单: {models or "（空，assets/live2d/models/ 下没有可用模型）"}')
 
-    return (f'<iframe title="实时数字人" srcdoc="{_html.escape(src, quote=True)}" '
+    src = _inject_between(src, '/*__L2D_CHARACTER_START__*/', '/*__L2D_CHARACTER_END__*/',
+                          'const CHAR_NAME = ' + _json.dumps(spec['label'] if spec else '数字导游', ensure_ascii=False) + ';')
+
+    preview_attribute = ' data-live2d-preview' if preview else ''
+    return (f'<iframe title="实时数字人"{preview_attribute} srcdoc="{_html.escape(src, quote=True)}" '
             f'style="width:100%;height:{height}px;border:0;display:block;'
             f'border-radius:10px;overflow:hidden"></iframe>')
 
@@ -754,6 +762,8 @@ def _chat_out(chatbot_display, history, audio=None, video=_KEEP, payload=None,
         # 分段之后用户必然要在等待时提问，那一刻视频就会从播放器里消失，看起来像坏了。
         # 真要清空的地方（清空对话按钮）显式传 video=None。
         video = gr.update()
+    if isinstance(history, list):
+        history = [dict(m, scenic_id=scenic_sites.active_id()) for m in history]
     return (chatbot_display, history, audio, video, payload, user_input)
 
 
@@ -769,6 +779,7 @@ def _rec_icon(name):
     return '☎️' if name == '寺院咨询服务' else '🏛'
 
 
+@scenic_request
 def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
                  user_state=None, pending_images=None, visit_route=None, language=None):
     """数字人对话流水线（快速模式）：用户输入 → Qwen → TTS → 语音先出。
@@ -784,17 +795,20 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
     落到别的槽里，拿到的成了图片列表，登录态静默失效（用户画像、日志归属全错）。
     """
     global _LAST_CHAT_LOG_ID, _RENDER_GEN
+    if any(m.get('scenic_id', scenic_sites.LEGACY_ID) != scenic_sites.active_id() for m in (chat_history_state or [])):
+        chat_history_state = []
+        visit_route = ''
     # 空形象名一律按**默认的导游小灵**处理，与 _on_avatar_change 里那句
-    # `live = (not name) or name == _LIVE2D_CHOICE` 是同一套判据，两处必须一致。
+    # 两处都用 live2d_avatars 判断实时形象，空值回到默认人物。
     # 不这么兜的话，空值会一路走到 avatar_voices.selection(None, ...)：config(None)
     # 算出「未设置」性别 → 音色库为空 → 下面那句 `if not voice` 直接把**整轮提问**
     # 换成一句「请管理员先为这个形象配置音色库」，游客打的问题一个字都没发给模型。
     # 空值有真实路径（登录/复位那一瞬间下拉框还没被赋值），不是理论风险。
-    avatar_name = avatar_name or _LIVE2D_CHOICE
-    # 形象分两种：实时（导游小灵，Live2D，不需要照片）和精细（照片形象，要照片做口播视频）。
+    avatar_name = live2d_avatars.canonical_name(avatar_name or _LIVE2D_CHOICE)
+    # 实时形象使用 Live2D；照片形象使用口播视频。
     # live_mode 必须在这里算出来，因为下面 :479 的守卫要放实时模式过去 —— 否则游客
     # 一登录就直接提问会被「请先选择数字人形象」挡在 TTS 之前，连语音都没有。
-    live_mode = (avatar_name == _LIVE2D_CHOICE)
+    live_mode = live2d_avatars.is_live2d(avatar_name)
     # 将形象名转为文件路径。实时模式下不要去查文件：那个名字不是文件，查了也是 None，
     # 但显式短路能表明这是「本来就不需要照片」，而不是「照片丢了」。
     source_image = get_avatar_path(avatar_name) if avatar_name and not live_mode else None
@@ -860,7 +874,7 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
         # 注意第 3 条规则（「不要编造具体数字」）与事实卡里那些数字（门票免费、
         # 07:00—19:00、素斋 28 元）表面上冲突，实际是分工：规则管「卡片之外的」，
         # 事实卡开头第一行声明「卡片内的可以直接回答」。三者要一起看，别单改一处。
-        system_prompt = ("你是旗山万佛寺的智能导游助手。请用 2~4 句话回答游客问题，"
+        system_prompt = (f"你是{scenic_sites.active_name()}的智能导游助手。请用 2~4 句话回答游客问题，"
                          "把关键信息讲清楚，控制在 150 字以内，不要长篇大论。"
                          "涉及票价、开放时间、表演场次等可能变动的信息时，不要编造具体数字，"
                          "统一回答「具体以景区现场公告为准」。") + get_scenic_facts_prompt()
@@ -987,7 +1001,7 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
         # 而画像的 summary 是当年千问生成的自由文本，可能仍写着旧景区名。
         # 按 recency，模型最后读到的内容影响力最大 —— 只把事实卡接在规则后面
         # 挡不住这个。详见 scenic_facts.SCENIC_TAIL_GUARD 的注释。
-        system_prompt += '\n' + SCENIC_TAIL_GUARD
+        system_prompt += '\n' + get_scenic_tail_guard()
         if _route_muted:
             system_prompt += '\n已选路线是会话状态，不是推荐请求。问候只回应问候，问景点只讲该景点；不要追加路线名称、站点串或路线推荐。只有本轮明确询问路线走法或比较路线时才讲路线。'
         if route_choice is not None:
@@ -995,6 +1009,7 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
 
 
         system_prompt += '\n' + personal_settings.LANGUAGE_PROMPTS[language]
+        system_prompt += FOLLOWUP_PROMPT
         messages = [{'role': 'system', 'content': system_prompt}]
         # 历史条目只取 role/content，**images 一律丢掉**：图片是给聊天界面看的，
         # 不是给模型看的。追问不复用旧图（已确认），所以图片只在下面走 VL 那一条支线。
@@ -1025,9 +1040,9 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
                 prepared = [_prepare_image_for_vl(p) for p in turn_images]
                 qwen_response, used_model = LLM_INSTANCE.test_vl(
                     messages=messages, image_paths=prepared,
-                    model=LLM_INSTANCE.vl_default_model)
+                    model=LLM_INSTANCE.vl_default_model, max_tokens=700)
             else:
-                qwen_response = LLM_INSTANCE.test(messages=messages, model=model)
+                qwen_response = LLM_INSTANCE.test(messages=messages, model=model, max_tokens=700)
         except Exception as e:
             import traceback; traceback.print_exc()
             # 看图失败时降级：只要游客还打了字，就退回纯文本链路，至少让他拿到回答。
@@ -1038,7 +1053,7 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
             if turn_images and text_in:
                 print(f'[CHAT] VL 调用失败，降级为纯文本链路: {e}')
                 try:
-                    qwen_response = LLM_INSTANCE.test(messages=messages, model=model)
+                    qwen_response = LLM_INSTANCE.test(messages=messages, model=model, max_tokens=700)
                     used_model = model
                     log_status = 'partial'
                     vl_note = '图片这次没看懂，已按你打的字回答'
@@ -1075,11 +1090,15 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
                 except OSError:
                     pass
 
+        qwen_response, followup = split_reply(qwen_response, text_in, chat_history_state)
+        if not qwen_response:
+            return _chat_err(chat_history_state, turn_text, '这次回复未能生成，请重试。', username=username, prefix=False)
+
         # 截断过长回复：按整句累加，累计到上限为止。
         # 只在句末标点上截断，不会把一句话砍成半句，读出来和听起来都是完整的。
         # 上限不是固定的：命中路线时放宽到 ROUTE_REPLY_CHARS —— 7 站按 160 字会被腰斩，
         # 而且是断在句末标点上，看起来自然得像讲完了，看不出是被截的。
-        cap = ROUTE_REPLY_CHARS if route_hits else MAX_REPLY_CHARS
+        cap = max(ROUTE_REPLY_CHARS, 60 + 45 * len(route_hits[0][0]['stops'])) if route_hits else MAX_REPLY_CHARS
         if len(qwen_response) > cap:
             kept, buf = '', ''
             for ch in qwen_response:
@@ -1111,7 +1130,7 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
             entry['images'] = turn_images
             entry['html'] = _upload_strip_html(turn_images)
             new_history[-1] = entry
-        assistant_msg = {'role': 'assistant', 'content': qwen_response}
+        assistant_msg = {'role': 'assistant', 'content': qwen_response, 'followup_questions': followup}
         # 数字人自动配图：回复（或游客那句）提到某个景点时，附该景点的官方照片。
         # ⚠️ 配图放在**截断之后**（上面那一段），顺序不能调换：这样命中的景点名
         # 一定出现在截断后的正文里，标题和正文不会自相矛盾。反过来先配图再截断，
@@ -1158,7 +1177,7 @@ def chat_handler(user_message, chat_history_state, avatar_name, voice, model,
             # 里那份）：后台「对话日志」要靠它把图显示出来，%TEMP% 会被清掉。
             images=turn_images,
             spot=assistant_msg.get('spot', ''),
-            user_id=(user_state or {}).get('id', ''), scenic_name='旗山万佛寺',
+            user_id=(user_state or {}).get('id', ''), scenic_name=scenic_sites.active_name(),
         )
 
         # 每积累 SUMMARY_EVERY 题，调一次千问把提问历史总结成一句画像描述。
@@ -1697,7 +1716,7 @@ def submit_feedback(rating, comment, user=None):
     if rating is None:
         # 文案要能同时解释「刚提交完、表单空了再点一次」这种情形 —— 只说
         # 「请先选择评分」的话，紧跟一次成功提交之后看，像在报错。
-        return ("请先选择评分（1~5 星）再提交。提交成功后表单会自动清空，"
+        return ("请先选择评分（0.5～5 星）再提交。提交成功后表单会自动清空，"
                 "需要再评一次请重新选择。"), gr.update(), gr.update()
     try:
         account = current_account(user)
@@ -1707,12 +1726,17 @@ def submit_feedback(rating, comment, user=None):
     from src.utils.data_store import _load_json
     if not any(r.get('id') == log_id and r.get('username') == account['username'] for r in _load_json('chat_logs.json')):
         log_id = ''
-    fid = save_feedback(log_id, int(rating), comment if comment else '', username=account['username'], public=False,
-                        user_id=account['id'], scenic_name='旗山万佛寺')
+    from src.utils.ratings import normalize_rating
+    try:
+        rating = normalize_rating(rating)
+    except ValueError as exc:
+        return str(exc), gr.update(), gr.update()
+    fid = save_feedback(log_id, rating, comment if comment else '', username=account['username'], public=False,
+                        user_id=account['id'], scenic_name=scenic_sites.active_name())
     print(f'[Feedback] 已记录 {fid} (chat: {log_id})')
     # 提交成功后清空表单：一是避免同一条反馈被连点重复入库，
     # 二是让下一位游客不会看到上一位留下的评分。
-    return "感谢您的反馈！", gr.update(value=None), gr.update(value='')
+    return "感谢您的产品建议！", gr.update(value=None), gr.update(value='')
 
 
 import matplotlib
@@ -1787,6 +1811,28 @@ def _dash_pt(old):
     return round(old * _DASH_K)
 
 
+def _rating_chart(fb_stats):
+    # ---- 图1: 评分分布柱状图 ----
+    dist = fb_stats.get('distribution', {})
+    fig1, ax1 = plt.subplots(figsize=_DASH_FIGSIZE)
+    from src.utils.ratings import SCORE_KEYS
+    labels = [key + ' 星' for key in SCORE_KEYS]
+    values = [dist.get(key, 0) for key in SCORE_KEYS]
+    colors = ['#e74c3c', '#e74c3c', '#e67e22', '#e67e22', '#f1c40f', '#f1c40f', '#2ecc71', '#2ecc71', '#27ae60', '#27ae60']
+    ax1.bar(range(10), values, color=colors, width=0.6, edgecolor='white')
+    ax1.set_xticks(range(10))
+    ax1.set_xticklabels(labels, fontsize=_dash_pt(10))
+    ax1.set_title('评分分布', fontsize=_dash_pt(13), fontweight='bold')
+    ax1.set_ylabel('数量', fontsize=_dash_pt(10))
+    for i, v in enumerate(values):
+        if v > 0:
+            ax1.text(i, v + 0.1, str(v), ha='center', fontsize=_dash_pt(10))
+    fig1.tight_layout() # 🌟 新增：自动调整子图参数，使之填充整个图像区域
+    rating_img = _fig_to_numpy(fig1)
+
+    return rating_img
+
+
 def _refresh_dashboard():
     stats = get_chat_stats()
     fb_stats = get_feedback_stats()
@@ -1809,25 +1855,8 @@ def _refresh_dashboard():
 
 **平均响应** 文字 {_ms_text(stats['avg_llm_ms'], stats['llm_samples'])} · 视频渲染 {_ms_text(stats['avg_render_ms'], stats['render_samples'])} · 全链路 {_ms_text(stats['avg_total_ms'], stats['total_samples'])}
 
-> 数据源：本系统本机落盘的对话日志（`data/chat_logs.json`），**自测语料，非真实客流**。
-> 平均响应按三段分别统计：文字（LLM/看图）、视频渲染、全链路合计；错误轮次不计入。
 """
-    # ---- 图1: 评分分布柱状图 ----
-    dist = fb_stats.get('distribution', {})
-    fig1, ax1 = plt.subplots(figsize=_DASH_FIGSIZE)
-    labels = ['1 星', '2 星', '3 星', '4 星', '5 星']
-    values = [dist.get(str(i), 0) for i in range(1, 6)]
-    colors = ['#e74c3c', '#e67e22', '#f1c40f', '#2ecc71', '#27ae60']
-    ax1.bar(range(5), values, color=colors, width=0.6, edgecolor='white')
-    ax1.set_xticks(range(5))
-    ax1.set_xticklabels(labels, fontsize=_dash_pt(10))
-    ax1.set_title('评分分布', fontsize=_dash_pt(13), fontweight='bold')
-    ax1.set_ylabel('数量', fontsize=_dash_pt(10))
-    for i, v in enumerate(values):
-        if v > 0:
-            ax1.text(i, v + 0.1, str(v), ha='center', fontsize=_dash_pt(10))
-    fig1.tight_layout() # 🌟 新增：自动调整子图参数，使之填充整个图像区域
-    rating_img = _fig_to_numpy(fig1)
+    rating_img = _rating_chart(fb_stats)
 
     # ---- 图2: 热门提问 Top 8 横向柱状图 ----
     top_q = stats.get('top_questions', [])[:8]
@@ -1891,12 +1920,14 @@ def _refresh_profile(days):
     由 UI 放进同一行的两个 Column（见 :5330 那一带）—— 所以这里返回的是
     **三个**值，不是拼成一个大字符串。
     """
-    data = get_visitor_profile(days=int(days) if days else 30)
+    from src.utils.admin_time_ranges import source_selection, range_pair
+    selection = source_selection(days, 'chat')
+    data = get_visitor_profile(days=0, date_range=range_pair(selection))
     if data['total_analyzed'] <= 0:
         return "暂无对话数据，无法生成画像", "", ""
 
     head = (f"### 📊 游客画像 · 全体"
-            f"（近 {days if days else 30} 天，共 {data['total_analyzed']} 条对话）\n\n"
+            f"（{selection['label']}：{selection['start']} ~ {selection['end']}，共 {data['total_analyzed']} 条对话）\n\n"
             f"*按天聚合的全局统计。要看某个具体用户的兴趣画像，去「用户画像」子页。*")
 
     dims = list(data['profile'].items())
@@ -1948,12 +1979,18 @@ def _profile_stats_md():
 
 
 def _profile_detail(username):
-    """选中用户的详情：兴趣分布热度条 + 千问画像总结 + 最近提问。"""
+    """选中用户的详情 → (左栏, 右栏)。
+
+    左栏：用户名/累计提问 + 兴趣分布 + 千问画像总结；
+    右栏：最近提问。2026-10-23 用户要求把「最近提问」挪到兴趣分布的右边 ——
+    原先三块竖着排，左栏很长、右半屏整片空着。拆成两个 gr.Markdown 由 UI
+    放进同一行的两个 Column（见「用户画像」子页签），所以这里是**两个**返回值。
+    """
     if not username:
-        return "请选择用户查看详情"
+        return "请选择用户查看详情", ""
     profile = get_profile(username)
     if not profile or profile.get('question_count', 0) == 0:
-        return f"### {_md_escape(username)}\n\n该用户暂无提问记录。"
+        return f"### {_md_escape(username)}\n\n该用户暂无提问记录。", ""
 
     n = profile['question_count']
     lines = [f"### {_md_escape(username)}", ""]
@@ -1964,16 +2001,17 @@ def _profile_detail(username):
                      f"暂不生成画像，也不注入对话")
     lines.append("")
 
-    weights = interest_weights(profile)
-    counts = profile.get('category_counts') or {}
-    if weights:
+    # 全类别（含 0 次）展示，见 user_profile.interest_breakdown 的注释；
+    # 热度条按本表最大占比归一化，和「多维度游客画像」两张表同一套画法。
+    rows = interest_breakdown(profile)
+    if rows:
         lines.append("**兴趣分布**")
         lines.append("| 类别 | 占比 | 题数 |")
         lines.append("|------|------|------|")
-        top = weights[0][1] or 1.0
-        for cat, w in weights:
+        top = max((w for _, w, _ in rows), default=0.0) or 1.0
+        for cat, w, count in rows:
             filled = int(w / top * 10)
-            lines.append(f"| {cat} | {'█' * filled}{'░' * (10 - filled)} | {counts.get(cat, 0)} |")
+            lines.append(f"| {cat} | {'█' * filled}{'░' * (10 - filled)} | {count} |")
         lines.append("")
 
     summary = (profile.get('summary') or '').strip()
@@ -1981,23 +2019,24 @@ def _profile_detail(username):
     if summary:
         lines.append(_md_escape(summary, 500))
     else:
-        lines.append(f"— 暂无。每累计 {SUMMARY_EVERY} 题自动生成一次，也可点上方「重新生成总结」。")
+        lines.append(f"— 暂无。每累计 {SUMMARY_EVERY} 题自动生成一次。")
     lines.append("")
 
     recent = profile.get('recent_questions') or []
+    right = ["**最近提问**"]
     if recent:
-        lines.append("**最近提问**")
-        lines.extend(f"- {_md_escape(q, 80)}" for q in reversed(recent[-15:]))
-
-    return '\n'.join(lines)
+        right.extend(f"- {_md_escape(q, 80)}" for q in reversed(recent[-15:]))
+    else:
+        right.append("— 暂无提问记录")
+    return '\n'.join(lines), '\n'.join(right)
 
 
 def _refresh_user_profiles(selected):
-    """刷新「用户画像」面板 → (下拉, 汇总数字, 总览表, 选中用户详情)。"""
+    """刷新「用户画像」面板 → (下拉, 汇总数字, 总览表, 详情左栏, 详情右栏)。"""
     choices = _profile_user_choices()
     if not choices:
         return (gr.update(choices=[], value=None), _profile_stats_md(),
-                gr.update(value=[]), "暂无用户")
+                gr.update(value=[]), "暂无用户", "")
     # 原选中项可能刚被清空或账号被删，回落到第一个，避免 value 指向不存在的选项
     if selected not in choices:
         selected = choices[0]
@@ -2005,11 +2044,11 @@ def _refresh_user_profiles(selected):
              _md_escape(r['summary'], 40) or '—', r['updated_at']]
             for r in list_profiles(usernames=set(choices))]
     return (gr.update(choices=choices, value=selected), _profile_stats_md(),
-            gr.update(value=rows), _profile_detail(selected))
+            gr.update(value=rows), *_profile_detail(selected))
 
 
 def _profile_select(selected):
-    """下拉切换只刷详情，不动总览 —— 免得每点一次就全量重算。"""
+    """下拉切换只刷详情（左右两栏），不动总览 —— 免得每点一次就全量重算。"""
     return _profile_detail(selected)
 
 
@@ -2022,22 +2061,23 @@ def _regen_profile_summary(selected):
         return f"{_md_escape(selected)} 暂无提问记录，无法生成总结。"
     ok = maybe_summarize(selected, LLM_INSTANCE, force=True)
     note = "" if ok else "\n\n> ⚠️ 总结生成失败（无网络或额度不足），已保留上一次的结果。\n"
-    return note + _profile_detail(selected)
+    detail, recent = _profile_detail(selected)
+    return note + detail, recent
 
 
 def _clear_user_profile(selected):
     """隐私出口：删掉该用户的画像。"""
     if not selected:
-        return "请先选择用户", gr.update(), gr.update()
+        return "请先选择用户", gr.update(), gr.update(), ""
     note = (f"✅ 已清除 **{_md_escape(selected)}** 的画像"
             if clear_profile(selected) else f"{_md_escape(selected)} 没有画像记录")
-    _, stats, table, detail = _refresh_user_profiles(selected)
-    return note + "\n\n---\n\n" + detail, stats, table
+    _, stats, table, detail, recent = _refresh_user_profiles(selected)
+    return note + "\n\n---\n\n" + detail, stats, table, recent
 
 
 def _log_query(days):
     """查询日志（重置到第1页）"""
-    return _query_logs(days, {'days': int(days) if days else 7, 'page': 1})
+    return _query_logs(days, {'days': days if type(days) is int else None, 'page': 1})
 
 
 def _query_logs(days, page_state):
@@ -2051,15 +2091,18 @@ def _query_logs(days, page_state):
     返回值第 5 项是「选中图片」画廊 —— 每次查/翻页都清空，否则会留着一页之前
     选中那行的图，看起来像是跟当前页对上了。所有调用点的 outputs 都要带上它。
     """
-    days = int(days) if days else 7
+    from src.utils.admin_time_ranges import source_selection, range_pair
+    selection = (page_state or {}).get('range') or source_selection(days, 'chat')
+    date_range = range_pair(selection)
+    days = days if type(days) is int else None
     page = page_state.get('page', 1) if page_state else 1
-    total = count_chat_logs(days=days)
+    total = count_chat_logs(days=0, date_range=date_range)
     total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     page = max(1, min(page, total_pages))
     offset = (page - 1) * PAGE_SIZE
-    logs = get_chat_logs(days=days, offset=offset, count=PAGE_SIZE)
+    logs = get_chat_logs(days=0, offset=offset, count=PAGE_SIZE, date_range=date_range)
 
-    new_state = {'days': days, 'page': page, 'logs': logs}
+    new_state = {'days': days, 'page': page, 'logs': logs, 'offset': offset, 'range': selection}
 
     if not logs:
         empty_rows = [[0, '', '', '', '', '']]
@@ -2067,7 +2110,7 @@ def _query_logs(days, page_state):
                 f"暂无记录",
                 gr.update(value=f"第 0/0 页"),
                 new_state,
-                gr.update(value=None))
+                gr.update(value=None, visible=False))
 
     rows = [[offset + i + 1, l['timestamp'][:16].replace('T', ' '), l['user_message'][:50],
              (f"{l['image_count']} 张" if l.get('image_count') else '—'),
@@ -2078,11 +2121,11 @@ def _query_logs(days, page_state):
             f"共 {total} 条记录，第 {page}/{total_pages} 页",
             gr.update(value=f"第 {page}/{total_pages} 页"),
             new_state,
-            gr.update(value=None))
+            gr.update(value=None, visible=False))
 
 
 def _log_pick(evt: gr.SelectData, page_state):
-    """点「对话日志」表格里的某一行 → 在下方画廊里显示那一轮的游客图片。
+    """点击对话记录的图片列时展开图片；其他选择收起预览。
 
     ⚠️ 行号是**表格里的行**（0 基），不是全局序号 —— 要和当前页的 offset 对上，
     所以只能从 log_page_state['logs'] 里按同一个下标取。翻页之后 state 会被
@@ -2090,39 +2133,35 @@ def _log_pick(evt: gr.SelectData, page_state):
     """
     logs = (page_state or {}).get('logs') or []
     idx = getattr(evt, 'index', None)
-    # Dataframe 的 select 给的是 [行, 列]；只认行号，点哪一列都行。
+    if not isinstance(idx, (list, tuple)) or len(idx) < 2 or idx[1] != 3:
+        return gr.update(value=None, visible=False)
     row = idx[0] if isinstance(idx, (list, tuple)) and idx else idx
     try:
-        row = int(row)
+        row_value = getattr(evt, 'row_value', None)
+        row = (int(row_value[0]) - int((page_state or {}).get('offset', 0)) - 1
+               if row_value else int(row))
     except (TypeError, ValueError):
         row = -1
     if not (0 <= row < len(logs)):
-        return gr.update(value=None)
+        return gr.update(value=None, visible=False)
     paths = [p for p in (logs[row].get('images') or [])
              if isinstance(p, str) and os.path.isfile(p)]
     # 空着也要给一句人话，不然点一行没图的记录会看起来像坏了
     if not paths:
         gr.Info('这一条没有游客图片')
-    return gr.update(value=paths or None)
+    return gr.update(value=paths or None, visible=bool(paths), selected_index=0 if paths else None)
 
 
 def _log_prev_page(page_state):
-    """上一页"""
-    if page_state is None:
-        return _query_logs(7, {'page': 1})
-    page_state['page'] = max(1, page_state.get('page', 1) - 1)
-    return _query_logs(page_state.get('days', 7), page_state)
+    state = dict(page_state or {})
+    state['page'] = max(1, state.get('page', 1) - 1)
+    return _query_logs(state.get('range', state.get('days')), state)
 
 
 def _log_next_page(page_state):
-    """下一页"""
-    if page_state is None:
-        return _query_logs(7, {'page': 1})
-    days = page_state.get('days', 7)
-    total = count_chat_logs(days=days)
-    total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
-    page_state['page'] = min(total_pages, page_state.get('page', 1) + 1)
-    return _query_logs(page_state.get('days', 7), page_state)
+    state = dict(page_state or {})
+    state['page'] = state.get('page', 1) + 1
+    return _query_logs(state.get('range', state.get('days')), state)
 
 
 # ---------------------------------------------------------------------------
@@ -3125,202 +3164,84 @@ CSS = """
 #   带了的话，本段在文档里排在 route_hider 之后，同特异性同重要性下后写的赢，
 #   浮层就永远打不开了（#login-overlay 踩过同一个坑，见 _login_hider_js 的注释）。
 #
-# ⚠️ 四张卡是按**位置**写 CSS 的（#rt-card-1..4 只在这里出现），卡片的文字
-#   （标题、副标题）来自 VISIT_PREFERENCES，靠的是「构造顺序 == 表顺序」。
-#   换顺序要改 VISIT_PREFERENCES，别改 gr.Button 的构造顺序 —— 两边一错位，
-#   表现是「卡片的图标/副标题配错了标题」，页面上完全看不出报错。
+# 九个卡槽保持固定组件编号；按路线数量显示 2×2、2×3 或 3×3。
+# 超过九条时切换批次，所有卡片读取当前景区的路线资料。
 # ===========================================================================
 _ROUTE_CSS = """
 #route-overlay {
-  position: fixed !important; inset: 0 !important; z-index: 9998 !important;
-  display: none;                     /* 不带 !important，理由见上面那段注释 */
-  margin: 0 !important; padding: 0 !important;
-  background: rgba(228, 231, 249, .84) !important;
-  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-  overflow: auto;
+  position:fixed!important;inset:0!important;z-index:9998!important;
+  display:none;margin:0!important;padding:0!important;overflow:auto;
+  background:rgba(228,231,249,.84)!important;
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
 }
 #rt-card {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  width: min(1000px, 94vw); box-sizing: border-box;
-  max-height: 92vh; overflow-y: auto;
-  padding: 52px 54px 32px !important;
-  background: #fff; border: 1px solid #e0e4f3; border-radius: 24px;
-  box-shadow: 0 26px 70px rgba(52, 57, 117, .22);
-  gap: 0 !important;
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:min(1150px,94vw);max-height:92vh;overflow-y:auto;box-sizing:border-box;
+  padding:40px 44px 26px!important;background:#fff;border:1px solid #e0e4f3;
+  border-radius:24px;box-shadow:0 26px 70px rgba(52,57,117,.22);gap:0!important;
 }
-#rt-head .rt-kicker {
-  font-size: 14px; font-weight: 700; letter-spacing: 1px; color: #7d6ad6;
+#rt-head .rt-kicker {font-size:16px;font-weight:700;letter-spacing:1px;color:#7d6ad6;}
+#rt-head .rt-title {margin:10px 0 0;font-size:34px;line-height:1.25;font-weight:800;color:#232c4a;}
+#rt-head .rt-sub {margin:12px 0 0;font-size:15px;line-height:1.7;color:#66718d;}
+#rt-head .prose {padding:0!important;margin:0!important;}
+#rt-head .prose * {max-width:none!important;}
+#rt-grid {
+  display:grid!important;grid-template-columns:repeat(var(--route-columns,2),minmax(0,1fr));
+  gap:16px!important;margin:22px 0 0!important;min-width:0!important;
 }
-#rt-head .rt-title {
-  margin: 10px 0 0; font-size: 34px; line-height: 1.2; font-weight: 800;
-  color: #232c4a; letter-spacing: -.5px;
+#rt-grid .rt-option {
+  position:relative!important;display:flex;align-items:flex-start!important;justify-content:flex-start!important;
+  width:100%!important;min-width:0!important;height:clamp(132px,18vh,156px)!important;
+  box-sizing:border-box!important;padding:18px 18px 72px!important;
+  white-space:normal!important;overflow-wrap:anywhere;overflow:hidden;text-align:left;
+  line-height:1.3!important;font-size:clamp(15px,1.5vw,21px)!important;font-weight:700!important;
+  color:#2b3452!important;background:#fbfbff!important;border:1.5px solid #e2e6f5!important;
+  border-radius:16px!important;box-shadow:none!important;
 }
-#rt-head .rt-sub {
-  margin: 12px 0 0; font-size: 14px; line-height: 1.7; color: #66718d;
+#rt-grid .rt-option.hidden, #rt-grid .rt-option.hide {display:none!important;}
+#rt-grid .rt-option:not(:disabled):hover {background:#f5f5ff!important;border-color:#c3c9ee!important;}
+#rt-grid .rt-option.primary {
+  color:#fff!important;background:linear-gradient(110deg,#8a70e7,#536fed)!important;border-color:#6f70e5!important;
 }
-#rt-head .prose { padding: 0 !important; margin: 0 !important; }
-#rt-head .prose * { max-width: none !important; }
-
-#rt-row-1, #rt-row-2 { gap: 16px !important; margin: 22px 0 0 !important; }
-#rt-row-2 { margin-top: 16px !important; }
-
-/* 四张卡。elem_id 落在 <button> 自己身上（用 _diag_button_dom.py 量过，
-   别按「包装 div」写选择器 —— 那样写不报错，只是四张卡全不生效）。 */
-#rt-card-1, #rt-card-2, #rt-card-3, #rt-card-4 {
-  flex: 1 1 0; min-width: 0; height: 136px !important;
-  position: relative !important;     /* ::before/::after 的定位祖先，必须是它自己：
-                                        少了这一条，四个副标题会全部摞在 #rt-card 的
-                                        同一个坐标上（(1,0,0) 的 position:absolute 找
-                                        到的是 #rt-card），而按钮本身看着完全正常。 */
-  /* ⚠️ 必须是 flex，不能是 block。Chrome 给 <button> 的**内容盒**默认做垂直居中，
-     而 `align-items` 只在 flex 容器上有效 —— 写 display:block 时它被无声忽略，
-     于是 padding-top 30px 也推不动标题（实测标题底边停在内容盒的正中 86px，
-     而副标题 ::after 的 top 是 60px，两行叠着）。
-     这颗按钮里**没有子元素**，标签是个裸文字节点（dump 过 DOM），所以这里靠的是
-     flex 的匿名条目对齐 —— 换成 display:flex 之后 align-items 才说了算。
-     2026-09-29：先按「是 flex」猜错一次（只加 align-items），再按「是 block」猜错
-     一次（只加 padding），最后 dump 出 outerHTML 才看明白。 */
-  display: flex; text-align: left; white-space: nowrap;
-  align-items: flex-start !important; justify-content: flex-start !important;
-  /* 高度按**两行副标题**留的，不是按一行。原来写的是 96px + line-height:96px
-     （用行高把标题垂直居中），副标题一行放不下就**直接捅出卡片右边**——
-     12.5px 下那行有 33 个字，而两列时每张卡只有 374px 宽、扣掉左内边距 76
-     只剩 298px。溢出是静的：不报错、不出滚动条，就是那半行字压在卡片外面
-     （2026-09-29 整页截图里肉眼可见，静态自检和探针都没拦住）。 */
-  padding: 30px 20px 0 76px !important; line-height: 1.3 !important;
-  font-size: 19px !important; font-weight: 700 !important;
-  color: #2b3452 !important;
-  background: #fbfbff !important; border: 1.5px solid #e2e6f5 !important;
-  border-radius: 16px !important; box-shadow: none !important;
+#rt-grid .rt-option::after {
+  content: var(--route-summary, "");position:absolute;left:18px;right:18px;top:54%;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;
+  color:#66718d;font-size:13px;font-weight:400;line-height:1.4;white-space:normal;
 }
-#rt-card-1:hover, #rt-card-2:hover, #rt-card-3:hover, #rt-card-4:hover {
-  background: #f5f5ff !important; border-color: #c3c9ee !important;
+#rt-grid .rt-option.primary::after {color:#e6e9ff;}
+#rt-grid .rt-option:disabled {color:#a1a8bc!important;background:#f8f9fc!important;border-style:dashed!important;opacity:.65;}
+#rt-card-style {min-height:0!important;padding:0!important;border:0!important;}
+#rt-next-batch {
+  flex:none!important;align-self:center!important;width:max-content!important;min-width:0!important;
+  margin:12px 0 0!important;padding:3px 8px!important;background:transparent!important;
+  border:0!important;box-shadow:none!important;color:#7363bd!important;font-size:13px!important;
+  text-decoration:underline!important;text-underline-offset:3px;
 }
-/* 选中态。gradio 给 variant='primary' 的按钮加 .primary 类，
-   (1,1,0) 压过 app_theme.css 里那条 (0,2,0) 的按钮渐变。 */
-#rt-card-1.primary, #rt-card-2.primary,
-#rt-card-3.primary, #rt-card-4.primary {
-  color: #fff !important;
-  background: linear-gradient(110deg, #8a70e7, #536fed) !important;
-  border-color: #6f70e5 !important;
-}
-/* 副标题。写 ::after 而不是塞进按钮文字：按钮的 value 是纯文本、一个元素里
-   分不出两种字号，塞进去只能整行同号同色。文案与 VISIT_PREFERENCES 的
-   subtitle 逐字对应，check_scenic_alignment.py 有一条断言盯着（两边都改才过）。 */
-#rt-card-1::after, #rt-card-2::after,
-#rt-card-3::after, #rt-card-4::after {
-  display: block; position: absolute; left: 76px; right: 20px; top: 60px;
-  line-height: 1.35; font-size: 12px; font-weight: 400;
-  /* right + normal 是必须的：只给 left 的话这行**没有右边界**，
-     nowrap 一路往右画到卡片外面去。放开折行后最长的那条（33 字）两行放得下。 */
-  color: #66718d; white-space: normal;
-}
-/* 这四行的文本必须**逐字**等于 `{subtitle} → {visit_option_summary(pref)}`。
-   写这行的时候少打过一个空格（`）·` 应为 `） · `），页面上完全看不出来，
-   是 check_scenic_alignment.py §12c 抓出来的 —— 那段断言就是为这里设的。 */
-#rt-card-1::after { content: "轻松节奏 · 亲子友好 → 亲子休闲游（约 2 小时） · 4 站"; }
-#rt-card-2::after { content: "历史典故 · 深度讲解 → 佛教文化深度游（约 3 小时） · 7 站"; }
-#rt-card-3::after { content: "少走缓行 · 休憩优先 → 闽台文化寻根路线（约 2 小时） · 3 站"; }
-#rt-card-4::after { content: "机位推荐 · 光线提示 → 摄影打卡路线（约 2.5 小时） · 5 站"; }
-#rt-card-1.primary::after, #rt-card-2.primary::after,
-#rt-card-3.primary::after, #rt-card-4.primary::after { color: #e6e9ff; }
-/* 图标。用 mask + currentColor 而不是写死颜色的 background-image：
-   选中/未选中、hover 三种状态下颜色不同，mask 让它跟着 color 走，一份 SVG 够用。
-   别用 emoji —— 见 memory：图标一律内联 SVG。 */
-#rt-card-1::before, #rt-card-2::before,
-#rt-card-3::before, #rt-card-4::before {
-  content: ""; position: absolute; left: 22px; top: 50%;
-  width: 40px; height: 40px; margin-top: -20px;
-  border-radius: 12px;
-  background-color: currentColor;
-  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
-  -webkit-mask-position: center; mask-position: center;
-  -webkit-mask-size: 22px 22px; mask-size: 22px 22px;
-  opacity: .92;
-}
-#rt-card-1::before { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='7' r='3'/%3E%3Cpath d='M3 20a6 6 0 0 1 12 0'/%3E%3Ccircle cx='17.5' cy='9' r='2.2'/%3E%3Cpath d='M15 20a5 5 0 0 1 6.5-4.7'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='7' r='3'/%3E%3Cpath d='M3 20a6 6 0 0 1 12 0'/%3E%3Ccircle cx='17.5' cy='9' r='2.2'/%3E%3Cpath d='M15 20a5 5 0 0 1 6.5-4.7'/%3E%3C/svg%3E"); }
-#rt-card-2::before { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 3 8v8l9 5 9-5V8z'/%3E%3Cpath d='M3 8l9 5 9-5'/%3E%3Cpath d='M12 13v8'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 3 8v8l9 5 9-5V8z'/%3E%3Cpath d='M3 8l9 5 9-5'/%3E%3Cpath d='M12 13v8'/%3E%3C/svg%3E"); }
-#rt-card-3::before { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13 4h1.6L21 9.4V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z'/%3E%3Cpath d='M13 4v5h8'/%3E%3Cpath d='M9 12v6'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13 4h1.6L21 9.4V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z'/%3E%3Cpath d='M13 4v5h8'/%3E%3Cpath d='M9 12v6'/%3E%3C/svg%3E"); }
-#rt-card-4::before { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z'/%3E%3Ccircle cx='12' cy='13' r='3.4'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z'/%3E%3Ccircle cx='12' cy='13' r='3.4'/%3E%3C/svg%3E"); }
-
-/* 「已选」那行。空着时不占高度，浮层不跳。 */
-#rt-msg { min-height: 0 !important; margin: 16px 0 0 0 !important; }
-#rt-msg .prose { padding: 0 !important; }
-#rt-msg p { margin: 0 !important; font-size: 14px; color: #4b5a86; }
-
-#rt-actions {
-  gap: 20px !important; margin: 22px 0 0 !important;
-  align-items: center; justify-content: flex-end;
-}
+#rt-msg {min-height:0!important;margin:16px 0 0!important;}
+#rt-msg .prose {padding:0!important;}
+#rt-msg p {margin:0!important;font-size:14px;color:#4b5a86;}
+#rt-actions {gap:20px!important;margin:22px 0 0!important;align-items:center;justify-content:flex-end;}
 #rt-skip, #rt-go {
-  flex: 0 0 auto; width: auto !important; min-width: 0 !important;
-  height: 46px !important; padding: 0 26px !important;
-  border-radius: 12px !important; font-size: 15px !important;
-  font-weight: 700 !important;
+  flex:0 0 auto;width:auto!important;min-width:0!important;height:48px!important;
+  padding:0 26px!important;border-radius:12px!important;font-size:16px!important;font-weight:700!important;
 }
-#rt-skip { background: transparent !important; border: 0 !important; color: #66718d !important; }
-#rt-skip:hover { color: #3b4a72 !important; background: #f2f4fd !important; }
-#rt-go {
-  background: linear-gradient(110deg, #8a70e7, #536fed) !important;
-  border: 0 !important; color: #fff !important;
-  box-shadow: 0 8px 20px rgba(100, 115, 222, .30) !important;
-}
-#rt-foot { margin: 14px 0 0 0 !important; }
-#rt-foot .prose { padding: 0 !important; text-align: right; }
-#rt-foot p { margin: 0 !important; font-size: 12px; color: #98a0ba; }
-
-/* 桌面偏好弹框在上一版基础上整体放大 15%；小屏保留原有布局。 */
-@media (min-width: 721px) {
-  #rt-card { width: min(1150px, 94vw); padding: 59.8px 62.1px 36.8px !important; }
-  #rt-head .rt-kicker { font-size: 16.1px; }
-  #rt-head .rt-title { font-size: 39.1px; }
-  #rt-head .rt-sub { font-size: 16.1px; }
-  #rt-row-1, #rt-row-2 { gap: 18.4px !important; margin-top: 25.3px !important; }
-  #rt-row-2 { margin-top: 18.4px !important; }
-  #rt-card-1, #rt-card-2, #rt-card-3, #rt-card-4 {
-    height: 156.4px !important; padding: 34.5px 23px 0 87.4px !important;
-    font-size: 21.85px !important;
-  }
-  #rt-card-1::after, #rt-card-2::after, #rt-card-3::after, #rt-card-4::after {
-    left: 87.4px; right: 23px; top: 69px; font-size: 13.8px;
-  }
-  #rt-card-1::before, #rt-card-2::before, #rt-card-3::before, #rt-card-4::before {
-    left: 25.3px; width: 46px; height: 46px; margin-top: -23px;
-    -webkit-mask-size: 25.3px 25.3px; mask-size: 25.3px 25.3px;
-  }
-  #rt-skip, #rt-go { height: 52.9px !important; font-size: 17.25px !important; padding: 0 29.9px !important; }
-  #rt-foot p { font-size: 13.8px; }
-}
-
-/* 窄屏：四张卡改成一列，按钮换行。门槛取 720（卡片里那行副标题最长约 33 字，
-   两列时每张卡只有 275px 宽，扣掉左内边距 76 只剩 179px —— 要折三行才放得下，
-   而 720 以上是按两行留的高度）。 */
-@media (max-width: 720px) {
-  #rt-card { width: 92vw; padding: 26px 20px 18px !important; }
-  #rt-head .rt-title { font-size: 24px; }
-  #rt-row-1, #rt-row-2 { flex-direction: column; gap: 12px !important; }
-  /* ⚠️ flex 必须改成 0 0 auto，否则下面那条 height 是**死的**。
-     上面基础规则里的 `flex: 1 1 0` 把 flex-basis 定成了 0；一旦行方向变成
-     column（就是这一条媒体查询干的事），主轴也跟着变成纵向，于是 flex-basis
-     量的就是**高度**，而 flex-basis 不是 auto 时 `height` 根本不参与基准尺寸 ——
-     结果是 height:104px !important 写在那儿一点用没有，四张卡被均分成 53px，
-     内容（两行副标题）直接捅出去。特异性、!important、选择器全都没问题，
-     CSS 也一个字没报错 —— 2026-09-29 是靠 _diag_route_mobile_css.py 把
-     「命中的规则」和「算出来的高」并排打出来才看穿的。
-     改成 0 0 auto 后 flex-basis 回到 auto，height 才重新说了算。 */
-  #rt-card-1, #rt-card-2, #rt-card-3, #rt-card-4 {
-    flex: 0 0 auto !important;
-    height: 104px !important; padding: 26px 14px 0 62px !important;
-    line-height: 1.3 !important;
-  }
-  #rt-card-1::before, #rt-card-2::before,
-  #rt-card-3::before, #rt-card-4::before { left: 14px; }
-  #rt-card-1::after, #rt-card-2::after,
-  #rt-card-3::after, #rt-card-4::after {
-    top: 56px; left: 62px; right: 14px; font-size: 11.5px;
-  }
-  #rt-actions { justify-content: space-between; }
-  #rt-foot .prose { text-align: center; }
+#rt-skip {background:transparent!important;border:0!important;color:#66718d!important;}
+#rt-skip:hover {color:#3b4a72!important;background:#f2f4fd!important;}
+#rt-go {background:linear-gradient(110deg,#8a70e7,#536fed)!important;border:0!important;color:#fff!important;}
+#rt-foot {margin:14px 0 0!important;}
+#rt-foot .prose {padding:0!important;text-align:right;}
+#rt-foot .rt-note {font-size:12px;color:#98a0ba;}
+@media(max-width:720px) {
+  #rt-card {width:94vw;padding:24px 16px 18px!important;}
+  #rt-head .rt-kicker {font-size:13px;}
+  #rt-head .rt-title {font-size:24px;}
+  #rt-head .rt-sub {font-size:13px;}
+  #rt-grid {gap:8px!important;margin-top:16px!important;}
+  #rt-grid .rt-option {height:132px!important;padding:12px 8px 70px!important;font-size:13px!important;border-radius:12px!important;}
+  #rt-grid .rt-option::after {left:8px;right:8px;top:54px;font-size:11px;-webkit-line-clamp:4;}
+  #rt-actions {gap:10px!important;justify-content:space-between;}
+  #rt-skip, #rt-go {height:44px!important;padding:0 14px!important;font-size:14px!important;}
+  #rt-foot .prose {text-align:center;}
 }
 """
 
@@ -4000,28 +3921,38 @@ _VISITOR_FEATURE_CSS = """
    全站列表每页正好 10 条（2400/10）所以一直没露;景点评论区一开始就是空的，必现。
    多一个类名提高特异性 + !important 才能压回去。 */
 #visitor-feedback-tab .feedback-card.hide { display:none !important; }
-#visitor-feedback-tab .feedback-comment { flex:1 1 0 !important; min-width:0 !important; white-space:pre-wrap !important; text-align:left !important; justify-content:flex-start !important; overflow-wrap:anywhere; padding:16px !important; }
+#visitor-feedback-tab .feedback-comment { flex:1 1 0 !important; min-width:0 !important; white-space:pre-wrap !important; text-align:left !important; justify-content:flex-start !important; overflow-wrap:anywhere; padding:18px !important; font-size:18px !important; line-height:1.8 !important; font-weight:400 !important; color:#000 !important; background:#fff !important; border:1px solid #e4e4e8 !important; box-shadow:none !important; }
+#visitor-feedback-tab .feedback-comment:hover { background:#f8f8fa !important; border-color:#c7c7cf !important; }
+#visitor-feedback-tab .feedback-detail article p { font-size:18px; line-height:1.8; color:#000; }
+#visitor-feedback-tab .feedback-detail article b { color:#000; }
 #visitor-feedback-tab .feedback-actions { flex:0 0 auto !important; width:auto !important; min-width:0 !important; display:flex !important; flex-wrap:nowrap !important; gap:4px !important; }
 #visitor-feedback-tab .feedback-actions button { flex:0 0 40px !important; min-width:40px !important; width:40px !important; height:40px; padding:0 !important; font-size:20px !important; }
 @media(max-width:480px) { #visitor-feedback-tab .feedback-card { gap:4px !important; } #visitor-feedback-tab .feedback-comment { padding:10px !important; } }
 #visitor-feedback-tab .review-card { padding:16px; border:1px solid #d9dae1; border-radius:12px; margin:12px 0; overflow-wrap:anywhere; }
 #visitor-feedback-tab textarea { font-size:16px; }
-/* 「景点评论」列表下方那块评价汇总。样式全部挂在 #visitor-feedback-tab 下 ——
+/* 「选择景点」下方、评论列表上方的评价汇总。样式全部挂在 #visitor-feedback-tab 下 ——
    gr.HTML 的 elem_id 只用来定位，不要拿它当样式钩子（会和里面那个 div 叠两层）。 */
-#visitor-feedback-tab .spot-summary { margin:12px 0; padding:16px; border:1px solid #d9dae1; border-radius:12px; background:#fafbff; }
-#visitor-feedback-tab .spot-summary-head { font-weight:600; margin-bottom:8px; }
-#visitor-feedback-tab .spot-summary-stats { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
-#visitor-feedback-tab .spot-summary-avg { font-size:28px; font-weight:700; color:#2b3057; line-height:1; }
-#visitor-feedback-tab .spot-summary-stars { color:#f0b429; font-size:15px; letter-spacing:1px; }
-#visitor-feedback-tab .spot-summary-total { color:#5a6070; font-size:13px; }
-#visitor-feedback-tab .spot-summary-empty { color:#8d95c0; font-size:13px; }
-/* 分布条限宽：卡片是整幅宽的，不限的话 5 根条会拉到 ~1100px，右边的数字被甩到天边。 */
-#visitor-feedback-tab .spot-summary-bars { max-width:420px; }
-#visitor-feedback-tab .spot-summary-row { display:flex; align-items:center; gap:8px; font-size:13px; }
-#visitor-feedback-tab .spot-summary-star { flex:0 0 34px; color:#5a6070; }
-#visitor-feedback-tab .spot-summary-bar { flex:1 1 auto; height:8px; background:#e8ebfa; border-radius:4px; overflow:hidden; }
+/* 景点评价汇总的字号、间距和评分条统一放大 20%。 */
+#visitor-feedback-tab .spot-summary { font-size:16.8px; margin:14.4px 0; padding:19.2px; border:1.2px solid #d9dae1; border-radius:14.4px; background:#fafbff; }
+#visitor-feedback-tab .spot-summary-head { font-weight:600; margin-bottom:9.6px; }
+#visitor-feedback-tab .spot-summary-stats { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:9.6px; }
+#visitor-feedback-tab .spot-summary-avg { font-size:33.6px; font-weight:700; color:#2b3057; line-height:1; }
+#visitor-feedback-tab .spot-summary-stars { color:#f0b429; font-size:18px; letter-spacing:1.2px; }
+#visitor-feedback-tab .spot-summary-total { color:#5a6070; font-size:15.6px; }
+#visitor-feedback-tab .spot-summary-empty { color:#8d95c0; font-size:15.6px; }
+/* 半星分布条限宽，标签保留小数所需的宽度。 */
+#visitor-feedback-tab .spot-summary-bars { max-width:504px; }
+#visitor-feedback-tab .spot-summary-row { display:flex; align-items:center; gap:9.6px; font-size:15.6px; }
+#visitor-feedback-tab .spot-summary-star { flex:0 0 56px; color:#5a6070; white-space:nowrap; }
+#visitor-feedback-tab .spot-summary-bar { flex:1 1 auto; height:9.6px; background:#e8ebfa; border-radius:4.8px; overflow:hidden; }
 #visitor-feedback-tab .spot-summary-bar i { display:block; height:100%; background:#f0b429; }
-#visitor-feedback-tab .spot-summary-num { flex:0 0 28px; text-align:right; color:#5a6070; }
+#visitor-feedback-tab .spot-summary-num { flex:0 0 33.6px; text-align:right; color:#5a6070; }
+/* Gradio 4.44 virtual tables overwrite their inline height while scrolling.
+   Bound the actual viewport, not the surrounding tab or the virtual row spacer. */
+.stable-dataframe .table-wrap { height:360px !important; min-height:360px !important; max-height:360px !important; flex:0 0 360px !important; overflow:hidden !important; }
+.stable-dataframe .table-wrap > table.table { height:100% !important; overflow:auto !important; overscroll-behavior:contain; }
+#scenic-site-photos img {object-fit:contain!important;}
+#scenic-site-photos .preview img {max-width:100%!important;max-height:100%!important;object-fit:contain!important;}
 @media(max-width:640px) {
   #main-tabs > .tab-nav { display:grid!important; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px!important; }
   #main-tabs > .tab-nav button { width:100%!important; margin:0!important; padding:10px 4px!important; }
@@ -4223,7 +4154,7 @@ _BLOCKS_JS = r"""
 
   /* 地图 iframe 高度：由下面的 --map-h 量出来写进 :root；这条是 js 量的
      那半没跑出来时的兜底值。 */
-  #scenic-map-frame iframe { height: var(--map-h, 620px) !important; }
+  #scenic-map-frame iframe { height: var(--map-h, 806px) !important; }
 }
 
 /* ========== tab 栏改顶部横排：只在 ≤640px 生效 ==========
@@ -4522,6 +4453,7 @@ _BLOCKS_JS = r"""
     const fitMapHeight = () => {
       try {
         const root = document.documentElement;
+        if (window.guideMapFullscreen?.isActive()) return;
         if (!isPhone()) { root.style.removeProperty('--map-h'); return; }
         const f = document.querySelector('#scenic-map-frame iframe');
         if (!f) return;
@@ -4531,14 +4463,8 @@ _BLOCKS_JS = r"""
         if (!r.width || !r.height) return;
         // 用 top + scrollY 而不是 top：页面滚过之后 top 会变负。
         const top = r.top + window.scrollY;
-        // 手机地图**至少占屏高 98%**。0.85 时 390×900 上实测地图画布只有 591px
-        // （用户 2026-09-29 报「展示区域有点小，高度再调高 20%」）；0.98 下同一机型
-        // 画布 708px ≈ +20%，换机型也落在 +20%±2%（两项都随 innerHeight 走）。
-        // 第一项（innerHeight − top）要更大，得让地图顶到距文档顶 2% 以内 —— 手机上
-        // 顶栏 + tab 就有约 250px，所以实际起作用的恒是第二项这个比例。
-        // 代价（已知、接受）：推演卡与图册把手被推到首屏下方约 230px，要滚一下才看到 ——
-        // 这条是 0.85 时就定下的「页面可自然滚动」，这里只是把线抬高。
-        const h = Math.round(Math.max(window.innerHeight - top, window.innerHeight * 0.98));
+        // 在原有自适应地图高度上增加30%，保留页面自然滚动；全屏时由独立样式接管。
+        const h = Math.round(Math.max(window.innerHeight - top, window.innerHeight * 0.98) * 1.3);
         if (h > 200) root.style.setProperty('--map-h', h + 'px');
       } catch (e) { console.warn('[map-h]', e); }
     };
@@ -4708,8 +4634,8 @@ _BLOCKS_JS = r"""
       // z-index 6 必须低于 #login-overlay 的 9999：未登录时被遮罩盖住，
       // 否则会浮在登录卡片上。
       btn.style.cssText = [
-        'position:absolute', 'top:8px', 'right:12px', 'z-index:6',
-        'width:26px', 'height:26px', 'border-radius:50%',
+        'position:absolute', 'top:6px', 'right:12px', 'z-index:6',
+        'width:30px', 'height:30px', 'box-sizing:border-box', 'border-radius:50%',
         'display:flex', 'align-items:center', 'justify-content:center',
         'font-size:14px', 'line-height:1', 'cursor:pointer',
         'background:rgba(255,255,255,.82)', 'border:1px solid rgba(0,0,0,.10)',
@@ -5201,12 +5127,96 @@ _BLOCKS_JS = _BLOCKS_JS.rstrip()[:-1] + """
   new MutationObserver(namePersonalHomeButton).observe(document.documentElement, {childList:true, subtree:true});
 }"""
 
+with open(os.path.join(_ASSETS_DIR, 'voice_call.js'), encoding='utf-8') as _voice_js:
+    _BLOCKS_JS = _BLOCKS_JS.rstrip()[:-1] + _voice_js.read() + '\n}'
+with open(os.path.join(_ASSETS_DIR, 'voice_call.css'), encoding='utf-8') as _voice_css:
+    _USER_FEATURE_CSS += '\n' + _voice_css.read()
+
+
+# 时间维度：加载本地 CSS 与原生交互，不引入新的组件依赖。
+with open(os.path.join(_ASSETS_DIR, 'time_dimension.css'), encoding='utf-8') as _time_css:
+    _USER_FEATURE_CSS += '\n' + _time_css.read()
+with open(os.path.join(_ASSETS_DIR, 'time_dimension.js'), encoding='utf-8') as _time_js:
+    _BLOCKS_JS = _BLOCKS_JS.rstrip()[:-1] + '\n' + _time_js.read() + '\n}'
+
+
+# 志愿者专区：沿用原生 JS 与既有样式加载方式。
+with open(os.path.join(_ASSETS_DIR, 'volunteer.css'), encoding='utf-8') as _volunteer_css:
+    _USER_FEATURE_CSS += '\n' + _volunteer_css.read()
+with open(os.path.join(_ASSETS_DIR, 'volunteer.js'), encoding='utf-8') as _volunteer_js:
+    _BLOCKS_JS = _BLOCKS_JS.rstrip()[:-1] + '\n' + _volunteer_js.read() + '\n}'
+for _volunteer_script in ('volunteer_events.js', 'volunteer_sandbox.js', 'volunteer_composer.js'):
+    with open(os.path.join(_ASSETS_DIR, _volunteer_script), encoding='utf-8') as _volunteer_js:
+        _BLOCKS_JS = _BLOCKS_JS.rstrip()[:-1] + '\n' + _volunteer_js.read() + '\n}'
+
+
+# 顶层侧栏：使用原生页签，运行时样式兼容 Gradio 对 CSS 的作用域处理。
+with open(os.path.join(_ASSETS_DIR, 'sidebar_navigation.css'), encoding='utf-8') as _sidebar_css:
+    _SIDEBAR_CSS = _sidebar_css.read()
+    _USER_FEATURE_CSS += '\n' + _SIDEBAR_CSS
+with open(os.path.join(_ASSETS_DIR, 'sidebar_navigation.js'), encoding='utf-8') as _sidebar_js:
+    _BLOCKS_JS = (_BLOCKS_JS.rstrip()[:-1] + '\nconst guideSidebarCss = '
+                  + __import__('json').dumps(_SIDEBAR_CSS, ensure_ascii=False) + ';\n'
+                  + _sidebar_js.read() + '\n}')
+
+
+# 评论固定视窗：局部滚动，卡片事件继续由 Gradio 原生组件处理。
+with open(os.path.join(_ASSETS_DIR, 'review_scroll.css'), encoding='utf-8') as _review_scroll_css:
+    _REVIEW_SCROLL_CSS = _review_scroll_css.read()
+    _USER_FEATURE_CSS += '\n' + _REVIEW_SCROLL_CSS
+with open(os.path.join(_ASSETS_DIR, 'review_scroll.js'), encoding='utf-8') as _review_scroll_js:
+    _BLOCKS_JS = (_BLOCKS_JS.rstrip()[:-1] + '\nconst reviewScrollCss = '
+                  + __import__('json').dumps(_REVIEW_SCROLL_CSS, ensure_ascii=False) + ';\n'
+                  + _review_scroll_js.read() + '\n}')
+
+
+# 新个人主页：主体来源于个人主页.html，保留现有侧边栏与原生业务事件。
+with open(os.path.join(_ASSETS_DIR, 'personal_dashboard.css'), encoding='utf-8') as _dashboard_css:
+    _PERSONAL_DASHBOARD_CSS = _dashboard_css.read()
+    _USER_FEATURE_CSS += '\n' + _PERSONAL_DASHBOARD_CSS
+with open(os.path.join(_ASSETS_DIR, 'personal_dashboard.js'), encoding='utf-8') as _dashboard_js:
+    _BLOCKS_JS = (_BLOCKS_JS.rstrip()[:-1] + '\nconst personalDashboardCss = '
+                  + __import__('json').dumps(_PERSONAL_DASHBOARD_CSS, ensure_ascii=False) + ';\n'
+                  + _dashboard_js.read() + '\n}')
+
+
+with open(os.path.join(_ASSETS_DIR, 'scenic_center.css'), encoding='utf-8') as _center_css:
+    _USER_FEATURE_CSS += '\n' + _center_css.read()
+with open(os.path.join(_ASSETS_DIR, 'scenic_center.js'), encoding='utf-8') as _center_js:
+    _BLOCKS_JS = _BLOCKS_JS.rstrip()[:-1] + '\n' + _center_js.read() + '\n}'
+
+with open(os.path.join(_ASSETS_DIR, 'dialogue_analysis.js'), encoding='utf-8') as _analysis_js:
+    _BLOCKS_JS = _BLOCKS_JS.rstrip()[:-1] + '\n' + _analysis_js.read() + '\n}'
+with open(os.path.join(_ASSETS_DIR, 'operations_ai.css'), encoding='utf-8') as _ops_ai_css:
+    _USER_FEATURE_CSS += '\n' + _ops_ai_css.read()
+with open(os.path.join(_ASSETS_DIR, 'map_fullscreen.css'), encoding='utf-8') as _map_fullscreen_css:
+    _MAP_FULLSCREEN_CSS = _map_fullscreen_css.read()
+with open(os.path.join(_ASSETS_DIR, 'map_fullscreen.js'), encoding='utf-8') as _map_fullscreen_js:
+    _BLOCKS_JS = (_BLOCKS_JS.rstrip()[:-1] + '\nconst mapFullscreenCss = '
+                  + _json.dumps(_MAP_FULLSCREEN_CSS, ensure_ascii=False) + ';\n'
+                  + _map_fullscreen_js.read() + '\n}')
+with open(os.path.join(_ASSETS_DIR, 'review_events.js'), encoding='utf-8') as _review_events_js:
+    _BLOCKS_JS = _BLOCKS_JS.rstrip()[:-1] + '\n' + _review_events_js.read() + '\n}'
+
+from src.utils.ratings import build_star_rating, SCORE_KEYS, stars_text
+with open(os.path.join(_ASSETS_DIR, 'star_rating.css'), encoding='utf-8') as _star_css:
+    _STAR_RATING_CSS = _star_css.read()
+    _USER_FEATURE_CSS += '\n' + _STAR_RATING_CSS
+with open(os.path.join(_ASSETS_DIR, 'star_rating.js'), encoding='utf-8') as _star_js:
+    _BLOCKS_JS = (_BLOCKS_JS.rstrip()[:-1] + '\nconst starRatingCss = '
+                  + _json.dumps(_STAR_RATING_CSS, ensure_ascii=False) + ';\n'
+                  + _star_js.read() + '\n}')
+
 
 def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
+    scenic_sites.ensure_sites()
     global SADTALKER_INSTANCE, TTS_INSTANCE, LLM_INSTANCE
+    voice_registry = VoiceRegistry()
 
     # --- 启动时预加载 ---
     print('=' * 50)
+    print(f'[启动] 项目目录: {_HERE}')
+    print('[评论审核] 已启用；管理入口：后台管理 → 游客评论审核')
     print('[启动] 预加载模型...')
 
     import torch
@@ -5290,7 +5300,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 "<div class='lg-tag'>AI 让旅行更简单</div>"
                 "</div>", elem_id="lg-top")
             # 主标题 + 手绘下划线 + 副标题
-            gr.HTML(
+            scenic_login_hero = gr.HTML(
                 # 逗号单独包一层：全角逗号的步进被 scaleX 放大成一道沟，见 .lg-c
                 "<h1 class='lg-title'>"
                 + _LOGIN_TITLE.replace('，', "<span class='lg-c'>，</span>") + "</h1>"
@@ -5299,9 +5309,9 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
             # 少女。assets/login/girl.png 由 tools/make_login_art.py 从设计稿里抠出来
             gr.HTML("<img src='/file=assets/login/girl.png' alt=''>", elem_id="lg-girl")
             # 三张功能卡
-            gr.HTML(_login_feats_html(), elem_id="lg-feats")
+            scenic_login_features = gr.HTML(_login_feats_html(), elem_id="lg-feats")
             # 底部标语
-            gr.HTML("<div class='lg-tag-in'><span class='lg-rule'></span>"
+            scenic_login_tag = gr.HTML("<div class='lg-tag-in'><span class='lg-rule'></span>"
                     "<span class='lg-tag-tx'>" + _LOGIN_TAGLINE + "</span>"
                     "<span class='lg-rule'></span></div>", elem_id="lg-tag")
 
@@ -5357,8 +5367,8 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
         # ---- 「本次游览偏好」浮层（登录后弹出，照 图1.png 的**功能**做） ----
         # 版式与理由见 _ROUTE_CSS 上面那段。三件事必须一起看：
         #
-        #  ① 四张卡 = VISIT_PREFERENCES 的四条，**按位置**写 CSS（#rt-card-1..4）。
-        #     所以「构造顺序 == 表顺序」是硬约束，下面的断言守着条数。
+        #  ① 卡片按当前路线数量布局；超过九条时按批切换。
+        #     卡槽固定，路线与页码在每个浏览器会话中独立更新。
         #  ② route_signal 是**唯一**的状态载体：它既是 chat_handler 读的「本次取向」，
         #     也是 _BLOCKS_JS 拿去点亮地图的开关（见那边 [route-signal] 那段）。
         #     用一个隐藏 Textbox 而不是 gr.State，就是因为 gr.State 不在 DOM 里，
@@ -5366,8 +5376,17 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
         #  ③ 点卡片就**立刻**生效（写 signal），「开启本次游览」只是关掉浮层，
         #     「暂时跳过」= 撤销并关掉。这样选完马上能在「景区地图」看到那条路线
         #     被点亮，不用等一个额外的提交动作。
-        assert len(VISIT_PREFERENCES) == 4, \
-            '_ROUTE_CSS 是按 #rt-card-1..4 逐张写的，偏好条数变了要连 CSS 一起改'
+        from src.utils.visit_overlay import page_layout
+
+        def _visit_card_css(layout):
+            styles = [f'#rt-grid {{ --route-columns: {layout["columns"]}; }}']
+            for index, pref in enumerate(layout['cards'], 1):
+                if pref is None:
+                    continue
+                summary = pref['subtitle'] + ' → ' + visit_option_summary(pref)
+                value = _json.dumps(summary, ensure_ascii=False).replace('<', r'\3c ').replace('>', r'\3e ')
+                styles.append(f'#rt-card-{index} {{ --route-summary: {value}; }}')
+            return '<style>' + '\n'.join(styles) + '</style>'
         # 必须可见，否则里面的 <style> 不生效 —— 同 login_hider 那条注释。
         # 初始内容为空串：隐藏态由 _ROUTE_CSS 自己那条不带 !important 的
         # display:none 负责（这样 _route_hider_js 的显示规则才压得过它）。
@@ -5375,22 +5394,23 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
         with gr.Column(visible=False, elem_id="route-overlay", elem_classes="route-overlay"):
             gr.HTML("<style>" + _ROUTE_CSS + "</style>")
             with gr.Column(elem_id="rt-card"):
-                gr.HTML("<div class='rt-kicker'>本次游览偏好</div>"
+                scenic_visit_head = gr.HTML("<div class='rt-kicker'>本次游览偏好</div>"
                         "<h2 class='rt-title'>今天想怎样游万佛寺？</h2>"
                         "<p class='rt-sub'>选择一个更接近您的游览方式，"
                         "小灵会用更合适的节奏陪伴您。</p>",
                         elem_id="rt-head")
                 route_btns = []
-                with gr.Row(elem_id="rt-row-1"):
-                    for _pref in VISIT_PREFERENCES[:2]:
+                _initial_layout = page_layout(current_preferences())
+                route_page = gr.State({'page': 0, 'ids': [p['route_id'] if p else None for p in _initial_layout['cards']]})
+                with gr.Column(elem_id='rt-grid'):
+                    for _slot, _pref in enumerate(_initial_layout['cards']):
                         route_btns.append(gr.Button(
-                            _pref["title"],
-                            elem_id="rt-card-%d" % (len(route_btns) + 1)))
-                with gr.Row(elem_id="rt-row-2"):
-                    for _pref in VISIT_PREFERENCES[2:]:
-                        route_btns.append(gr.Button(
-                            _pref["title"],
-                            elem_id="rt-card-%d" % (len(route_btns) + 1)))
+                            _pref['title'] if _pref else '暂无路线', interactive=bool(_pref),
+                            visible=_slot < _initial_layout['capacity'], min_width=0,
+                            elem_classes='rt-option', elem_id='rt-card-%d' % (_slot + 1)))
+                route_card_style = gr.HTML(_visit_card_css(_initial_layout), elem_id='rt-card-style')
+                route_next = gr.Button('换一批', visible=_initial_layout['pages'] > 1,
+                                       size='sm', min_width=0, elem_id='rt-next-batch')
                 route_pick_msg = gr.Markdown("", elem_id="rt-msg")
                 # 隐藏的信号线。**不要**给它 show_label / 改 visible=True ——
                 # 它只是个跨端传值的载体，画出来毫无意义。
@@ -5402,41 +5422,43 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 gr.HTML("<div class='rt-note'>本次选择用于导览取向，"
                         "可在个人中心保存为默认偏好</div>", elem_id="rt-foot")
 
-        def _visit_pick_outputs(route_id):
-            """选/清同一条路线的**全部**可视输出：signal + 已选那行 + 四张卡的状态。
-
-            返回值顺序与 VISIT_PICK_OUTPUTS 严格一致（signal, msg, 四张卡）。
-            抽成一处是因为「暂时跳过」与「点卡片」返回的是同一种形状，
-            分开手写迟早漏掉一项 —— 漏了的表现为「卡片还亮着、但取向已经清了」。
-            """
+        def _visit_pick_outputs(route_id, page=None):
+            """Refresh the cards without tying a route's identity to its card slot."""
             pref = visit_preference(route_id) if route_id else None
+            if not pref and route_id != NO_ROUTE:
+                route_id = ''
             md = (f"已选：**{pref['title']}** → {visit_option_summary(pref)}"
-                  if pref else "")
-            return (route_id, md) + tuple(
-                gr.update(variant=('primary' if p['route_id'] == route_id
-                                   else 'secondary'))
-                for p in VISIT_PREFERENCES)
+                  if pref else ('' if current_preferences() else '当前景区暂无游览路线。'))
+            layout = page_layout(current_preferences(), route_id, page)
+            buttons = tuple(gr.update(
+                value=card['title'] if card else '暂无路线', visible=i < layout['capacity'],
+                interactive=bool(card),
+                variant='primary' if card and card['route_id'] == route_id else 'secondary')
+                for i, card in enumerate(layout['cards']))
+            return ((route_id, md) + buttons +
+                    (_visit_card_css(layout),
+                     {'page': layout['page'], 'ids': [p['route_id'] if p else None for p in layout['cards']]},
+                     gr.update(visible=layout['pages'] > 1)))
 
         def _make_visit_picker(idx):
-            """给第 idx 张卡造一个点击处理函数。
-
-            用工厂而不是 `lambda i=idx:`：写法上更啰嗦，但**闭包绑定错了是静默的**
-            —— 四张卡如果都绑到最后一个 idx，点哪张都选同一条路线，
-            而页面上四张卡看起来完全正常（只是选不中你想选的那张）。
-            """
-            def _pick():
-                if not (0 <= idx < len(VISIT_PREFERENCES)):
-                    return _visit_pick_outputs('')
-                pref = VISIT_PREFERENCES[idx]
-                print(f'[游览偏好] 选中「{pref["title"]}」→ {pref["route_id"]}'
-                      f'（{visit_option_summary(pref)}）')
-                return _visit_pick_outputs(pref["route_id"])
+            def _pick(page, selected):
+                ids = page.get('ids', []) if isinstance(page, dict) else []
+                route_id = ids[idx] if idx < len(ids) else None
+                pref = visit_preference(route_id) if route_id else None
+                return _visit_pick_outputs(pref['route_id'] if pref else '')
             return _pick
 
-        VISIT_PICK_OUTPUTS = [route_signal, route_pick_msg] + route_btns
+        VISIT_PICK_OUTPUTS = [route_signal, route_pick_msg] + route_btns + [route_card_style, route_page, route_next]
         for _i, _btn in enumerate(route_btns):
-            _btn.click(fn=_make_visit_picker(_i), inputs=[],
+            _btn.click(fn=_make_visit_picker(_i), inputs=[route_page, route_signal],
                        outputs=VISIT_PICK_OUTPUTS, show_progress="hidden")
+
+        def _visit_next_batch(page, selected):
+            layout = page_layout(current_preferences(), selected, page)
+            return _visit_pick_outputs(selected, (layout['page'] + 1) % layout['pages'])[1:]
+
+        route_next.click(_visit_next_batch, [route_page, route_signal], VISIT_PICK_OUTPUTS[1:],
+                         show_progress='hidden')
 
         def _visit_skip():
             """暂时跳过 = **撤销并关掉**。
@@ -5456,21 +5478,12 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                            outputs=[route_hider], show_progress="hidden")
 
         def _open_visit_overlay(current_route_id):
-            """顶栏那颗「游览偏好」：重新打开浮层。
-
-            只重算「已选」那行 —— 四张卡的选中态是**前端状态**，重开时还在，
-            而 route_pick_msg 的服务端值不会自己回来。不补这一行的话，
-            重开时一张卡亮着、下面却空着，看着像选择丢了。
-
-            ⚠️ 第一项必须是 **False**（显示）。和 handle_login 成功分支同一个坑：
-               True 是「收起来」，字面看着像「打开」。
-            """
-            return (_route_hider_js(False),
-                    _visit_pick_outputs(current_route_id or '')[1])
+            """重新打开浮层时刷新路线资料及选中状态；False 表示显示浮层。"""
+            return (_route_hider_js(False),) + _visit_pick_outputs(current_route_id or '')
 
         # ---- 主界面头部（登录后可见，固定顶栏：标题+按钮） ----
         with gr.Row(visible=False, elem_classes="top-bar", elem_id="app-header") as header_row:
-            gr.HTML("<span class='top-title'>旗山万佛寺 · AI 数字导游</span>")
+            scenic_header = gr.HTML("<span class='top-title'>旗山万佛寺 · AI 数字导游</span>")
             user_info = gr.Markdown("", elem_classes="status-ok")
             # 曾经是「重开本次游览偏好浮层」的顶栏入口。**2026-09-29 用户拍板撤掉**：
             # 顶栏只留「修改密码」「退出登录」两颗，所以这里是 `visible=False`。
@@ -5495,17 +5508,30 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
             personal_entry = gr.HTML('', elem_id='personal-entry')
 
         route_open_btn.click(fn=_open_visit_overlay, inputs=[route_signal],
-                             outputs=[route_hider, route_pick_msg],
+                             outputs=[route_hider] + VISIT_PICK_OUTPUTS,
                              show_progress="hidden")
 
         # 所有角色共用的个人主页，底部集中放置账号操作。
         with gr.Column(visible=False, elem_id='personal-home') as personal_page:
-            with gr.Row():
+            with gr.Row(elem_id='personal-page-heading'):
                 gr.Markdown('# 个人中心')
                 personal_back_btn = gr.Button('返回应用', size='sm', scale=0, elem_id='personal-back')
             center = build_personal_center(user_state)
             personal_content = center.content
-            with gr.Row(visible=False, elem_id='personal-password-form') as change_pwd_row:
+            # 产品建议统一在个人中心提交，沿用原有私有建议库。
+            with gr.Accordion("产品建议", open=False, elem_id="personal-product-suggestion", elem_classes='personal-drawer') as product_suggestion_panel:
+                gr.Markdown('向产品团队提出产品建议，仅供内部查看。提交记录可在上方“我的反馈”中查看。游览评价请在“游客评论区”发布。')
+                fb_rating = build_star_rating("产品体验评分（必选）", elem_id="product-suggestion-rating")
+                fb_comment = gr.Textbox(label="产品建议内容", lines=3, placeholder="说说您希望改进的功能或体验（可选）",
+                                        elem_id="product-suggestion-comment")
+                fb_submit = gr.Button("提交产品建议", variant='primary', elem_id="product-suggestion-submit")
+                fb_result = gr.Markdown("", elem_id="product-suggestion-result")
+            fb_submit.click(submit_feedback, [fb_rating, fb_comment, user_state],
+                            [fb_result, fb_rating, fb_comment], show_progress='hidden').then(
+                center.refresh_feedback, [user_state], center.feedback_outputs, show_progress='hidden')
+            user_state.change(lambda: (gr.update(open=False), None, '', ''),
+                              outputs=[product_suggestion_panel, fb_rating, fb_comment, fb_result], show_progress='hidden')
+            with gr.Row(visible=False, elem_id='personal-password-form', elem_classes='personal-drawer') as change_pwd_row:
                 with gr.Column():
                     gr.Markdown("### 修改密码")
                     pwd_old = gr.Textbox(label="旧密码", type="password")
@@ -5537,7 +5563,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         # 已删除，避免两个控件各说各话。
                         avatar_dropdown = gr.Dropdown(
                             label="选择形象",
-                            choices=[_LIVE2D_CHOICE] + avatar_choices,
+                            choices=live2d_avatars.names() + avatar_choices,
                             value=_LIVE2D_CHOICE, interactive=True
                         )
                         # 显隐一律挂在容器 Column 上而不是里面的组件上：只藏组件的话
@@ -5595,19 +5621,20 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         gr.Markdown("---")
                         voice_choices, default_voice = avatar_voices.selection(_LIVE2D_CHOICE)
                         default_language = personal_settings.voice_language(default_voice) or 'zh-CN'
-                        language_select = gr.Dropdown(personal_settings.language_choices(_LIVE2D_CHOICE),
-                                                      value=default_language, label='讲解语言（文字与语音）')
-                        preference_notice = gr.Markdown('')
-                        voice_select = gr.Dropdown(
-                            label="语音音色",
-                            choices=personal_settings.voice_choices(_LIVE2D_CHOICE, default_language),
-                            value=default_voice
-                        )
-                        model_select = gr.Dropdown(
-                            label="AI 模型",
-                            choices=list(LLM_INSTANCE.models.keys()),
-                            value=LLM_INSTANCE.default_model
-                        )
+                        with gr.Group(elem_id='guide-speech-settings'):
+                            language_select = gr.Dropdown(personal_settings.language_choices(_LIVE2D_CHOICE),
+                                                          value=default_language, label='讲解语言', elem_id='guide-language')
+                            voice_select = gr.Dropdown(
+                                label="语音音色",
+                                choices=personal_settings.voice_choices(_LIVE2D_CHOICE, default_language),
+                                value=default_voice, elem_id='guide-voice'
+                            )
+                            model_select = gr.Dropdown(
+                                label="AI 模型",
+                                choices=list(LLM_INSTANCE.models.keys()),
+                                value=LLM_INSTANCE.default_model, elem_id='guide-model'
+                            )
+                        preference_notice = gr.Markdown('', elem_id='guide-preference-notice')
                         # 「个性化导览推荐」勾选框已去掉（改为恒定开启，见 _PERSONALIZED_MODE）。
 
                     # elem_id="chat-col" 只为一件事：给右上角那个「关掉 AI 语音」的
@@ -5633,11 +5660,8 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         # 全在白名单里（见 gradio 前端 assets 里那份 DOMPurify）。
                         # 文字颜色用 var(--body-text-color*) 而不是写死灰 —— 页面是浅色主题，
                         # 但硬编码的颜色在 Gradio 换主题时会变成看不见的字。
-                        with gr.Column(elem_id="popular-questions"):
-                            gr.Markdown("热门提问", elem_id="popular-title")
-                            popular_buttons = [gr.Button("", visible=False, elem_classes="popular-question") for _ in range(3)]
-
                         history_open = gr.Button("◷", elem_id="chat-history-open", min_width=32)
+                        voice_call_open = gr.Button("电话", elem_id="voice-call-open", min_width=30)
                         with gr.Column(visible=False, elem_id="chat-history-panel") as history_panel:
                             with gr.Row():
                                 gr.Markdown("### 我的历史聊天记录")
@@ -5696,9 +5720,9 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                 "stroke-width='4' stroke-linecap='round'/>"
                                 "</svg>"
                                 "<div style='font-size:22px;font-weight:700;margin-top:18px;"
-                                "color:var(--body-text-color);'>欢迎使用 传图问导游</div>"
+                                "color:var(--body-text-color);' class='service-welcome-title'>欢迎使用 传图问导游</div>"
                                 "<div style='font-size:14px;margin-top:10px;"
-                                "color:var(--body-text-color-subdued);'>"
+                                "color:var(--body-text-color-subdued);' class='service-welcome-text'>"
                                 "上传图片或语音提问，开启你的旅行咨询之旅</div>"
                                 "</div>"
                             ))
@@ -5725,6 +5749,11 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         answer_audio = gr.Audio(label="🔊 语音回答", type="filepath",
                                                 autoplay=True, elem_id="guide-audio",
                                                 elem_classes="guide-audio")
+                        # [改动 1] 推荐提问位于对话内容之后、输入框之前；事件绑定保持不变。
+                        with gr.Column(elem_id="popular-questions"):
+                            gr.Markdown("推荐提问", elem_id="popular-title")
+                            popular_buttons = [gr.Button("", visible=False, elem_classes="popular-question") for _ in range(3)]
+
                         # elem_classes 只为一件事服务：把这一行钉成**不换行**。
                         # 见 CSS 里 .chat-input-row 那一段 —— 这一行的成员 + 各自
                         # min_width 加起来正好卡在可用宽度的边上，宽度稍有变化
@@ -5840,20 +5869,6 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 # 提示文字跟着一起去 —— 它讲的「点击上方按钮」已经不存在了。
                 # 想找那块的历史请看 git log，别在这里留半截注释。
 
-                # 游客反馈
-                with gr.Accordion("📝 使用建议", open=False, elem_id="guide-feedback"):
-                    gr.Markdown('向产品团队提出使用建议，仅供内部查看。游览评价请在“游客评论区”发布。')
-                    with gr.Row():
-                        # ⚠️ value 必须是 None（不预选）。预选满分 = 游客不改就产出一条
-                        # 5 星，后台的「差评率(≤2 星)」永远为 0，报告二要的差评预警
-                        # 在网页端等于没做。改这里请连 submit_feedback 的拒收一起看。
-                        fb_rating = gr.Radio(choices=[1, 2, 3, 4, 5], value=None,
-                                            label="评分（必选）",
-                                            interactive=True)
-                        fb_comment = gr.Textbox(label="建议/意见", lines=1,
-                                                placeholder="可选：说说您的感受...")
-                    fb_submit = gr.Button("提交反馈", variant='secondary', size='sm')
-                    fb_result = gr.Markdown("")
 
                 # 事件绑定
                 chat_history_state = gr.State([])
@@ -5867,15 +5882,60 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 # render_video_handler 读取（原来是渲染按钮读，按钮已删）
                 render_payload = gr.State(None)
 
-                def _refresh_popular(user):
-                    ranked = top_questions() if user else []
-                    return tuple(gr.update(value=ranked[i][0], visible=True) if i < len(ranked)
+                # 通话状态独立于普通问答链；只有已登录回调能签发一次性凭证。
+                voice_call_ticket = gr.Textbox('', show_label=False, elem_id='voice-call-ticket')
+                voice_call_sync = gr.Button('同步通话记录', elem_id='voice-call-sync')
+
+                def _start_voice_call(user, avatar, voice, language, model, route, history, previous):
+                    try:
+                        if model not in getattr(LLM_INSTANCE, 'models', {}):
+                            model = getattr(LLM_INSTANCE, 'default_model', model)
+                        voice_registry.revoke(previous)
+                        return voice_registry.issue(user, avatar, voice, language, model, route, history)
+                    except (PermissionError, ValueError) as exc:
+                        return _json.dumps({'error': str(exc)}, ensure_ascii=False)
+
+                voice_call_open.click(_start_voice_call,
+                                      [user_state, avatar_dropdown, voice_select, language_select,
+                                       model_select, route_signal, chat_history_state, voice_call_ticket], [voice_call_ticket],
+                                      queue=False, show_progress='hidden').then(
+                    None, [voice_call_ticket], None,
+                    js="(ticket) => { if (window.GuideVoiceCall) window.GuideVoiceCall.authorize(ticket); }",
+                    show_progress='hidden')
+
+                def _sync_voice_call(user, ticket, history):
+                    if not ticket:
+                        return gr.update(), gr.update(), gr.update()
+                    try:
+                        updated, route = voice_registry.snapshot(user, ticket)
+                        return _history_to_chatbot(updated), updated, route
+                    except (PermissionError, ValueError, TypeError):
+                        return gr.update(), gr.update(), gr.update()
+
+                voice_call_sync.click(_sync_voice_call, [user_state, voice_call_ticket, chat_history_state],
+                                      [chatbot, chat_history_state, route_signal], queue=False, show_progress='hidden')
+
+                def _reset_voice_call(ticket):
+                    voice_registry.revoke(ticket)
+                    return ''
+
+                user_state.change(_reset_voice_call, [voice_call_ticket], [voice_call_ticket], queue=False,
+                                  show_progress='hidden').then(
+                    None, None, None, js="() => { if (window.GuideVoiceCall) window.GuideVoiceCall.close(); }",
+                    show_progress='hidden')
+
+                def _refresh_popular(user, history):
+                    questions = questions_from_history(history) if user else []
+                    if user and not questions:
+                        questions = [text for text, _ in top_questions()]
+                    return tuple(gr.update(value=questions[i], visible=True) if i < len(questions)
                                  else gr.update(value="", visible=False) for i in range(3))
 
                 for question_button in popular_buttons:
                     question_button.click(lambda text: text, [question_button], [user_input], show_progress="hidden")
-                demo.load(_refresh_popular, [user_state], popular_buttons, every=30, show_progress="hidden")
-                avatar_dropdown.change(_refresh_popular, [user_state], popular_buttons, show_progress="hidden")
+                demo.load(_refresh_popular, [user_state, chat_history_state], popular_buttons, show_progress="hidden")
+                chat_history_state.change(_refresh_popular, [user_state, chat_history_state], popular_buttons, queue=False, show_progress="hidden")
+                user_state.change(_refresh_popular, [user_state, chat_history_state], popular_buttons, queue=False, show_progress="hidden")
 
                 # 对话链路的输出顺序，只在此处定义一次，避免多处元组不同步。
                 # 必须与 _chat_out() 的返回顺序严格一致。
@@ -5913,7 +5973,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                             gr.update()
                         )
                     new_history = list(chat_history_state)
-                    entry = {'role': 'user', 'content': text}
+                    entry = {'role': 'user', 'content': text, 'scenic_id': scenic_sites.active_id()}
                     if images:
                         # 图进 images（给 chat_handler / 后台日志用），同时生成
                         # **仅供显示**的缩略图条进 html。纯图消息的 content 是空串，
@@ -6037,13 +6097,12 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 )
 
                 # 「选择形象」这一个下拉框就是**模式的唯一开关**：
-                #   导游小灵 → 实时：左栏显示 Live2D，藏照片（视频也跟着藏在照片里）
+                #   Live2D 形象 → 实时：左栏显示模型，藏照片（视频也跟着藏在照片里）
                 #   照片形象 → 精细：反过来 —— 视频改挂左栏的覆盖层了，所以这里
                 #              除了换照片，不再有「把下方视频模块放出来」这回事
                 #
-                # 只切 visible，**不重建 iframe** —— gr.HTML 里的 iframe 被
-                # display:none 时不会被卸载，Pixi 停在 0×0 渲染，切回来必须 resize
-                # 否则白屏。live2d.html 用 ResizeObserver + 500ms 看门狗兜住了这件事。
+                # 切换实时人物时更新模型 iframe。切到照片只隐藏原 iframe，
+                # live2d.html 用 ResizeObserver 处理隐藏容器的尺寸变化。
                 #
                 # avatar_preview 的取值仍然用 get_avatar_path：它保证「名字为空 /
                 # 不是文件 / 文件不存在」一律返回 None。**绝不能返回空字符串** ——
@@ -6051,20 +6110,18 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 # open(目录,'rb') 去读，Windows 抛 PermissionError 把整个请求打挂。
                 # 详见 src/utils/avatar_manager.py 里 get_avatar_path 的注释。
                 def _on_avatar_change(name):
-                    # 4 项 → 3 项（2026-09-28）：原来第 3 项是 video_row 的显隐，
-                    # 视频搬进 photo_col 之后没有独立的模块要开关了。
-                    # **前两项顺序一个字没动** —— 顺序错位会让 live2d_col 拿到
-                    # photo_col 的 update，表现是两栏都不显示。
-                    live = (not name) or name == _LIVE2D_CHOICE
+                    # 前四项保留原有输出位置，末尾更新所选 Live2D 的 iframe。
+                    live = (not name) or live2d_avatars.is_live2d(name)
                     return (gr.update(visible=live),        # live2d_col
                             gr.update(visible=not live),    # photo_col
                             get_avatar_path(name),
-                            gr.update())
+                            gr.update(),
+                            gr.update(value=_build_live2d_html(avatar_name=name or _LIVE2D_CHOICE)) if live else gr.update())
 
                 avatar_dropdown.change(
                     fn=_on_avatar_change,
                     inputs=[avatar_dropdown],
-                    outputs=[live2d_col, photo_col, avatar_preview, voice_select], show_progress="hidden"
+                    outputs=[live2d_col, photo_col, avatar_preview, voice_select, live2d_panel], show_progress="hidden"
                 )
                 # .input only handles deliberate user selection; restoring saved settings
                 # must not trigger a default voice overwrite through .change.
@@ -6072,24 +6129,22 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                       [language_select, voice_select], show_progress='hidden')
                 language_select.input(choose_language, [avatar_dropdown, language_select, voice_select],
                                       voice_select, show_progress='hidden')
-                fb_submit.click(
-                    fn=submit_feedback,
-                    inputs=[fb_rating, fb_comment, user_state],
-                    # 后两个 output 是「提交成功后清空表单」用的；评分被拒收时
-                    # 返回的是 no-op update，表单原样留着让游客补选。
-                    outputs=[fb_result, fb_rating, fb_comment]
-                )
 
             # =================================================================
             # Tab 2: 景区地图
             #
             # 整个板块就是一个 iframe，里面是 assets/scenic_map.html。这样地图自己的
             # CSS/JS 不会和 Gradio 的页面打架，那份 HTML 还能单独双击打开调试。
-            # 它不注册任何服务端事件，所以跟 CHAT_OUTPUTS / SESSION_OUTPUTS /
-            # _on_admin_tab_select 这些 outputs 元组完全无关，插入它是安全的。
+            # 评分定时事件只更新独立隐藏信号，不替换 iframe，也不参与聊天输出元组。
             # =================================================================
             with gr.TabItem("景区地图", elem_id="scenic-map-tab") as scenic_tab:
                 scenic_frame = gr.HTML(_build_scenic_map_html(), elem_id="scenic-map-frame")
+                # 仅刷新评分信号，游客提交/管理员修改、通过、删除后通常 5～6 秒同步。
+                from src.utils.map_ratings import ratings_signal_html
+                map_ratings_signal = gr.HTML(ratings_signal_html(), elem_id="scenic-map-ratings")
+                map_ratings_timer = gr.Timer(5, active=False)
+                map_ratings_timer.tick(ratings_signal_html, inputs=[], outputs=[map_ratings_signal],
+                                       queue=False, show_progress="hidden", api_name=False)
                 scenic_tab.select(fn=_build_scenic_map_html, inputs=[], outputs=[scenic_frame])
 
             # =================================================================
@@ -6097,7 +6152,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
             # =================================================================
             with gr.TabItem("游览偏好", elem_id="visit-planner-tab") as visit_tab:
                 gr.Markdown("# 游览偏好与路线规划\n选择路线，了解每一站；选择当前位置，查看下一站与后续安排。")
-                visit_choice = gr.Radio([(p["title"] + " · " + visit_option_summary(p), p["route_id"]) for p in VISIT_PREFERENCES], value=None, label="本次游览偏好", elem_id="visit-route-options")
+                visit_choice = gr.Radio([(p["title"] + " · " + visit_option_summary(p), p["route_id"]) for p in current_preferences()], value=None, label="本次游览偏好", elem_id="visit-route-options")
                 # 「清空选择」—— gradio 的 gr.Radio **没有**取消选中的交互（选中就点不掉），
                 # 所以「不选任何路线」这个意图在界面上根本表达不出来，必须自己给一颗按钮。
                 # 单独一行、紧贴单选列表下方：**不塞进** visit_current 那一行（那行已经
@@ -6107,30 +6162,51 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 location_signal = gr.Textbox(value='', elem_id="visitor-location-signal", elem_classes="location-signal", show_label=False)
                 location_status = gr.Markdown(visit_planner.location_status(''), elem_id="visitor-location-status")
                 gr.HTML('<button type="button" class="locate-action" data-guide-location="true">刷新我的位置</button>')
-                with gr.Row():
-                    visit_current = gr.Dropdown([visit_planner.GPS_LOCATION] + [s['name'] for s in visit_planner.load_attractions()], value=visit_planner.GPS_LOCATION,
-                                               label="当前位置", info="默认使用实际定位，也可手动指定景点", interactive=True)
-                    visit_plan_btn = gr.Button("从这里开始规划", variant="primary")
+                with gr.Column(elem_id='visit-location-section'):
+                    with gr.Row(elem_id='visit-location-header'):
+                        gr.HTML('<span class="visit-location-title">当前位置</span>', elem_id='visit-location-heading')
+                    with gr.Row(elem_id='visit-location-row'):
+                        visit_current = gr.Dropdown([visit_planner.GPS_LOCATION] + [s['name'] for s in visit_planner.load_attractions()], value=visit_planner.GPS_LOCATION,
+                                                   label="当前位置", show_label=False, info="默认使用实际定位，也可手动指定景点", interactive=True, elem_id='visit-current-location')
+                        visit_plan_btn = gr.Button("从这里开始规划", variant="primary", scale=0, min_width=0, elem_id='visit-plan-start')
                 visit_result = gr.Markdown("请选择一条路线和当前位置。", elem_id="visit-route-result")
                 visit_intro = gr.Markdown(visit_planner.overview(), elem_id="visit-route-intro")
 
                 def _select_visit_route(route_id, current, location):
-                    return visit_planner.details(route_id), visit_planner.plan(route_id, current, location), route_id or ''
+                    valid_id = route_id if visit_preference(route_id) else ''
+                    return visit_planner.details(valid_id), visit_planner.plan(valid_id, current, location), valid_id
 
                 visit_choice.input(_select_visit_route, [visit_choice, visit_current, location_signal],
                                    [visit_intro, visit_result, route_signal], show_progress="hidden")
 
-                def _sync_visit_surfaces(route_id, current, location):
+                def _sync_visit_surfaces(route_id, current, location, displayed=None):
                     valid_id = route_id if visit_preference(route_id) else ''
-                    return (_visit_pick_outputs(valid_id)[1:] +
-                            (gr.update(value=valid_id or None), visit_planner.details(valid_id),
+                    surfaces = list(_visit_pick_outputs(valid_id)[1:])
+                    if displayed is not None:
+                        # Selection signals can also arrive from login defaults or the
+                        # route radio. They must not replace the batch being browsed.
+                        ids = displayed.get('ids', []) if isinstance(displayed, dict) else []
+                        for index in range(len(route_btns)):
+                            surfaces[index + 1] = gr.update(
+                                variant='primary' if index < len(ids) and ids[index] == valid_id else 'secondary')
+                        surfaces[-3:] = [gr.update(), gr.update(), gr.update()]
+                    return (tuple(surfaces) +
+                            (gr.update(choices=[(p['title'] + ' · ' + visit_option_summary(p), p['route_id']) for p in current_preferences()],
+                                       value=valid_id or None), visit_planner.details(valid_id),
                              visit_planner.plan(valid_id, current, location)))
 
-                route_sync_outputs = [route_pick_msg] + route_btns + [visit_choice, visit_intro, visit_result]
-                route_signal.change(_sync_visit_surfaces, [route_signal, visit_current, location_signal],
+                route_sync_outputs = VISIT_PICK_OUTPUTS[1:] + [visit_choice, visit_intro, visit_result]
+                route_signal.change(_sync_visit_surfaces, [route_signal, visit_current, location_signal, route_page],
                                     route_sync_outputs, show_progress="hidden")
-                visit_tab.select(_sync_visit_surfaces, [route_signal, visit_current, location_signal],
-                                 route_sync_outputs, show_progress="hidden")
+                def _refresh_route_content(route_id, current, location):
+                    valid_id = route_id if visit_preference(route_id) else (NO_ROUTE if route_id else '')
+                    return (_sync_visit_surfaces(valid_id, current, location) +
+                            (_build_scenic_map_html(), valid_id))
+
+                refresh_route_inputs = [route_signal, visit_current, location_signal]
+                refresh_route_outputs = route_sync_outputs + [scenic_frame, route_signal]
+                visit_tab.select(_refresh_route_content, refresh_route_inputs,
+                                 refresh_route_outputs, show_progress="hidden")
                 # 写 NO_ROUTE 哨兵而不是空串：两者对推荐的效果相同（都算「未选路线
                 # 偏好」→ 个性化导览推荐照给），但哨兵是**显式**的「我没选任何一条」，
                 # 与浮层「暂时跳过」留下的空串语义分开。地图侧（assets/scenic_map.html
@@ -6146,37 +6222,38 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
 
             with gr.TabItem("游客评论区", elem_id="visitor-feedback-tab") as public_feedback_tab:
                 gr.Markdown("# 游客评论区\n分享景区及景点的游览体验，查看其他游客的评论并参与讨论。昵称将隐藏部分字符，请勿发布联系方式等隐私信息。")
-                gr.Markdown('标记为“演示评论”的内容为展示数据，不代表真实游客评价。')
                 from src.utils.review_discussion import build_feedback_panel, spot_summary_html
+                from src.utils.review_events import build_review_activity
                 from src.utils.scenic_map_data import load_all_spots
+                review_activity = build_review_activity(user_state)
 
                 # 2026-10-09 分两个子页签：全站评价是总流（景点评论也进这里），
                 # 景点评论按景点收。两块共用 build_feedback_panel 那套卡片/点赞/回复。
                 with gr.Tabs() as visitor_feedback_tabs:
-                    with gr.TabItem("景区评价"):
-                        review_feed, review_status, review_page_label, review_page, refresh_reviews = build_feedback_panel(user_state, 10)
-                        review_rating = gr.Radio([1, 2, 3, 4, 5], value=5, label="游览评分", interactive=True)
-                        review_comment = gr.Textbox(label="我的评论", lines=3, placeholder="写下您的游览体验（1～500 字）")
+                    with gr.TabItem("景区评价", elem_id='visitor-scenic-reviews'):
+                        review_feed, review_status, review_page_label, review_page, refresh_reviews = build_feedback_panel(user_state, 10, activity_input=review_activity)
+                        review_rating = build_star_rating("游览评分", elem_id='visitor-scenic-rating')
+                        review_comment = gr.Textbox(label="我的评论", lines=3, placeholder="写下您的游览体验（2～500 字）")
                         review_submit = gr.Button("发表评论", variant="primary")
                         review_result = gr.Markdown("")
                         review_outputs = [review_feed, review_status, review_page_label, review_page]
-                        def publish_and_refresh(user, rating, comment):
-                            result = publish_review(user, rating, comment)
-                            return result[:2] + refresh_reviews()
+                        def publish_and_refresh(user, rating, comment, request: gr.Request = None):
+                            result = publish_review(user, rating, comment, request=request, llm=LLM_INSTANCE)
+                            return result[:2] + refresh_reviews() + (None if result[1] == '' else gr.update(),)
                         review_submit.click(publish_and_refresh, [user_state, review_rating, review_comment],
-                                            [review_result, review_comment] + review_outputs)
+                                            [review_result, review_comment] + review_outputs + [review_rating])
 
-                    with gr.TabItem("景点评论"):
+                    with gr.TabItem("景点评论", elem_id='visitor-spot-reviews'):
                         # choices 在建 Blocks 时算一次；后台新增的景点要重启才进这个下拉
                         # （与后台「景点图片与介绍」那个下拉同款行为）。
                         spot_names = [row['name'] for row in load_all_spots()]
-                        spot_pick = gr.Dropdown(spot_names, value=spot_names[0], label="选择景点",
+                        spot_pick = gr.Dropdown(spot_names, value=next(iter(spot_names), None), label="选择景点",
                                                 elem_id="visitor-spot-pick")
-                        spot_feed, spot_status, spot_page_label, spot_page, spot_refresh = build_feedback_panel(user_state, 10, spot_input=spot_pick)
-                        # 评论列表下方、发表区上方的「该景点评价汇总」。
+                        # 选择景点之后先展示评价汇总，再展示评论列表。
                         # ⚠️ 别在 gr.HTML 上再挂 elem_classes='spot-summary'：外层 wrapper
                         # 和里面那个 div 会一起匹配 .spot-summary，边框内边距套两层。
                         spot_summary = gr.HTML('', elem_id='visitor-spot-summary')
+                        spot_feed, spot_status, spot_page_label, spot_page, spot_refresh = build_feedback_panel(user_state, 10, spot_input=spot_pick, activity_input=review_activity)
 
                         def refresh_spot_summary(spot):
                             # 一进一出，自成一条事件 —— 那三个「整块刷新」的元数因此
@@ -6188,17 +6265,19 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         # 都不影响结果（gradio 不保证多 listener 的顺序，这里也不需要）。
                         spot_pick.change(refresh_spot_summary, [spot_pick], [spot_summary],
                                          show_progress='hidden')
-                        spot_rating = gr.Radio([1, 2, 3, 4, 5], value=5, label="景点评分", interactive=True)
-                        spot_comment = gr.Textbox(label="我的评论", lines=3, placeholder="写下您对该景点的体验（1～500 字）")
+                        review_activity.input(refresh_spot_summary, [spot_pick], [spot_summary],
+                                              trigger_mode='always_last', show_progress='hidden')
+                        spot_rating = build_star_rating("景点评分", elem_id='visitor-spot-rating')
+                        spot_comment = gr.Textbox(label="我的评论", lines=3, placeholder="写下您对该景点的体验（2～500 字）")
                         spot_submit = gr.Button("发表评论", variant="primary")
                         spot_result = gr.Markdown("")
                         spot_outputs = [spot_feed, spot_status, spot_page_label, spot_page]
-                        def publish_spot_and_refresh(user, rating, comment, spot):
-                            result = publish_review(user, rating, comment, spot)
-                            return result[:2] + spot_refresh(spot)
+                        def publish_spot_and_refresh(user, rating, comment, spot, request: gr.Request = None):
+                            result = publish_review(user, rating, comment, spot, request=request, llm=LLM_INSTANCE)
+                            return result[:2] + spot_refresh(spot) + (None if result[1] == '' else gr.update(),)
                         spot_submit.click(publish_spot_and_refresh,
                                           [user_state, spot_rating, spot_comment, spot_pick],
-                                          [spot_result, spot_comment] + spot_outputs
+                                          [spot_result, spot_comment] + spot_outputs + [spot_rating]
                                           ).then(refresh_spot_summary, [spot_pick], [spot_summary],
                                                  show_progress='hidden')
 
@@ -6219,17 +6298,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                              ).then(refresh_spot_summary, [spot_pick], [spot_summary],
                                                     show_progress='hidden')
 
-            with gr.TabItem('工作反馈', visible=False, id='work-feedback', elem_id='work-feedback-tab') as work_tab_item:
-                work_workspace, work_outputs, work_filter, work_selection = build_work_feedback_panel(user_state)
-                work_tab_item.select(work_workspace, [user_state, work_filter, work_selection], work_outputs,
-                                     show_progress='hidden')
-
             # ---- 两个后台板块的公共前置 ----
-            # 路演演示数据提示条要**两个板块都出**：运营数据里是合成提问，后台管理里
-            # 是演示账号与反馈，只挂一边的话另一边看着像真实统计。
-            _has_demo = os.path.exists(os.path.join(_HERE, 'data', 'demo_manifest.json'))
-            _DEMO_BANNER = ("**路演演示数据已启用**：后台统计含合成提问、演示账号及反馈；"
-                            "景点热度为模拟到访次数，不代表真实客流。")
             from src.utils.scenic_admin import (load_spot, save_spot, heat_dates, heat_report,
                                                 require_admin, add_spot, delete_added_spot)
             # load_all_spots = 地图上的 + 后台新增的。这里**不能**用 attraction_names()
@@ -6244,32 +6313,46 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
             #    连续摆在一起。这次一半工作量在挪位置：原来「对话日志」里夹着运营
             #    概况与多维度画像、「游客反馈」里夹着报表和评分分布，都得从原板块
             #    搬出来。搬的是**缩进所属的板块**，组件名/事件接线/CSS 一个字没动。
-            with gr.TabItem("运营数据", visible=False) as ops_tab_item:
-                if _has_demo:
-                    gr.Markdown(_DEMO_BANNER)
-                with gr.Tabs() as ops_tabs:
-                    def _load_heat_panel(day):
-                        """切进「景点分时热度」时要画的东西。
+            with gr.TabItem("运营数据", visible=False, elem_id='ops-data-tab') as ops_tab_item:
+                ops_ai_entry = gr.Button('AI智能体分析', scale=0, min_width=0, elem_id='ops-ai-open')
+                with gr.Tabs(elem_id='ops-report-tabs') as ops_tabs:
+                    # 时间维度入口：仅替换日期筛选，复用原有热力图和表格。
+                    from src.utils.time_dimension import resolve_selection
+                    from src.utils.time_dimension_ui import picker_html, build_time_dimension
+                    from src.utils.admin_time_ranges import source_selection, range_pair
 
-                        原来和景点编辑共用 _load_admin_panel（两者曾同属「景点热度与
-                        管理」），拆板块后各管一头。
-                        """
-                        figure, table = heat_report(day)
-                        return figure, table
+                    def _load_heat_panel(raw_selection, user):
+                        require_section(user, 'ops')
+                        try:
+                            dates = heat_dates()
+                            selection = resolve_selection(raw_selection, dates[0] if dates else '')
+                        except ValueError as exc:
+                            gr.Warning(str(exc))
+                            return gr.update(), gr.update(), gr.update()
+                        figure, table = heat_report(selection['start'], selection['end'])
+                        return picker_html(selection), figure, table
 
                     with gr.TabItem("景点分时热度") as heat_tab:
                         gr.Markdown("### 景点分时热度 · 合成演示数据\n用于展示分时统计、热点识别与调度分析，不接入摄像头，也不代表真实游客轨迹。")
                         dates = heat_dates()
-                        heat_day = gr.Dropdown(dates, value=dates[0] if dates else None, label="选择日期")
+                        initial_time_range = resolve_selection(latest=dates[0] if dates else '')
+                        heat_picker = gr.HTML(picker_html(initial_time_range), elem_id='heat-time-dimension')
+                        heat_selection = gr.Textbox(value=_json.dumps(initial_time_range, ensure_ascii=False),
+                                                    elem_id='heat-time-selection', show_label=False)
                         heat_plot = gr.Plot(label="十五个景点的小时热度")
-                        heat_table = gr.Dataframe(headers=['景点', '模拟到访次数', '高峰小时'], interactive=False)
-                        heat_day.change(heat_report, [heat_day], [heat_plot, heat_table])
+                        heat_table = gr.Dataframe(headers=['景点', '模拟到访次数', '高峰小时'], interactive=False,
+                                                  height=360, elem_classes='stable-dataframe')
+                        heat_inputs = [heat_selection, user_state]
+                        heat_outputs = [heat_picker, heat_plot, heat_table]
+                        heat_selection.input(_load_heat_panel, heat_inputs, heat_outputs,
+                                             trigger_mode='always_last', show_progress='hidden')
+                        heat_tab.select(_load_heat_panel, heat_inputs, heat_outputs)
 
-                    with gr.TabItem("用户对话分析"):
+                    with gr.TabItem("用户对话分析", elem_id='dialogue-analysis-tab'):
                         # 原「运营数据」板块搬来的三件（2026-09-29），2026-10-08 又跟着
                         # 用户要求搬回一个叫「运营数据」的顶层页签里 —— 名字回来了，
                         # 但落点是**子** Tab，位置和取数函数都没变。
-                        dash_btn = gr.Button("刷新数据", size='sm')
+                        dash_refresh = gr.Textbox(value='', visible=False, elem_id='dialogue-analysis-refresh')
                         # 进后台会自动加载（见 _on_ops_tab_select 的两条事件注册），
                         # 这句只在加载那零点几秒里露一下，别再写成「点击刷新数据加载」
                         # ——那会让人以为必须手动点一下。
@@ -6285,83 +6368,93 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         # 整张图缩到 41%，图内文字从 ≈11pt 掉到 ≈4.5pt，得不偿失。
                         dash_top = gr.Image(label="热门提问 Top 8", value=None, height=570, show_label=True, format="png", elem_classes="dash-chart")
                         dash_trend = gr.Image(label="每日对话趋势", value=None, height=550, show_label=True, format="png", elem_classes="dash-chart")
-                        # ⚠️ dash_btn.click 的接线**不在这里**：它的 outputs 里有
+                        # 刷新事件在评分分布构造之后统一接线：outputs 里有
                         # dash_rating，而那张图挂在「反馈趋势分析」子 Tab 的最下面，
                         # 此刻还没构造出来。写在这里 = NameError: dash_rating，
                         # 应用直接起不来。见「反馈趋势分析」末尾的统一接线。
 
                     with gr.TabItem("多维度游客画像"):
-                        with gr.Row():
-                            profile_days = gr.Slider(7, 90, value=30, step=1, label="分析天数")
-                            profile_btn = gr.Button("分析画像", size='sm')
+                        profile_time = build_time_dimension('visitor-profile', '分析天数', source_selection(source='chat'))
+                        profile_days = profile_time.signal
                         # 标题行 + 注单独一块（整宽），两个维度才是左右两栏 ——
                         # 2026-09-29 用户要求：景点偏好与兴趣偏好的热度表别一上一下，
                         # 那样每张表只占半屏、右边空一大片。
-                        profile_head = gr.Markdown("点击「分析画像」查看游客偏好分布")
+                        profile_head = gr.Markdown("选择时间范围后自动更新游客偏好分布。")
                         with gr.Row():
                             with gr.Column():
-                                profile_dim_a = gr.Markdown("")
+                                # elem_id 是给 assets/user_features.css 里那两条
+                                # 加宽规则用的：两张表都按内容自动宽度渲染，
+                                # 只有 id 能分别指定各自的 min-width。
+                                profile_dim_a = gr.Markdown("", elem_id='profile-dim-spots')
                             with gr.Column():
-                                profile_dim_b = gr.Markdown("")
-                        profile_btn.click(fn=_refresh_profile, inputs=[profile_days],
-                                          outputs=[profile_head, profile_dim_a, profile_dim_b])
+                                profile_dim_b = gr.Markdown("", elem_id='profile-dim-interests')
+                        def _profile_time_refresh(raw, user):
+                            require_section(user, 'ops')
+                            selection = source_selection(raw, 'chat')
+                            return (picker_html(selection, 'visitor-profile', '分析天数'), *_refresh_profile(raw))
+
+                        profile_days.input(_profile_time_refresh, [profile_days, user_state],
+                                           [profile_time.picker, profile_head, profile_dim_a, profile_dim_b],
+                                           trigger_mode='always_last', show_progress='hidden')
 
                     with gr.TabItem("用户画像"):
                         _profile_choices = _profile_user_choices()
 
                         with gr.Row():
+                            # 2026-10-23 用户要求：只留选择用户的下拉框，去掉右边两个按钮。
+                            # 宽度收到整行的 70% 由 CSS 控制（user_features.css 里
+                            # `.form:has(> #profile-user-select)` 那条，改的是外层容器）——
+                            # Row 只剩一件子组件时 scale 会被摊平成 100%，写在这里没有用。
+                            # 后端 _regen_profile_summary / _clear_user_profile 仍保留，
+                            # 只是页面上不再有入口。
                             profile_user_dd = gr.Dropdown(
                                 label="选择用户", choices=_profile_choices,
                                 value=_profile_choices[0] if _profile_choices else None,
-                                interactive=True, scale=3)
-                            profile_regen_btn = gr.Button("重新生成总结", size='sm', scale=1)
-                            profile_clear_btn = gr.Button("清除该用户画像",
-                                                          variant='stop', size='sm', scale=1)
+                                interactive=True, elem_id='profile-user-select')
 
                         profile_stats = gr.Markdown(_profile_stats_md())
-                        profile_detail = gr.Markdown("加载中…")
+                        # 2026-10-23 用户要求：最近提问挪到兴趣分布的右边。
+                        # 左栏 3 : 右栏 2 —— 左边是 12 行的三列表，右边是短句列表。
+                        # 窄屏（<640px）Gradio 的 Row 会自动折成一列，顺序不变。
+                        with gr.Row():
+                            with gr.Column(scale=3):
+                                profile_detail = gr.Markdown("加载中…", elem_id='profile-detail-main')
+                            with gr.Column(scale=2):
+                                profile_detail_recent = gr.Markdown("", elem_id='profile-detail-recent')
                         gr.Markdown("---")
                         profile_table = gr.Dataframe(
                             headers=['用户名', '累计提问', 'Top 兴趣', '画像总结', '最后更新'],
-                            label="用户画像总览", row_count=10)
+                            label="用户画像总览", row_count=10, interactive=False,
+                            height=360, elem_classes='stable-dataframe')
 
-                        profile_regen_btn.click(
-                            fn=_regen_profile_summary,
-                            inputs=[profile_user_dd],
-                            outputs=[profile_detail]
-                        )
-                        profile_clear_btn.click(
-                            fn=_clear_user_profile,
-                            inputs=[profile_user_dd],
-                            outputs=[profile_detail, profile_stats, profile_table]
-                        )
                         profile_user_dd.change(
                             fn=_profile_select,
                             inputs=[profile_user_dd],
-                            outputs=[profile_detail]
+                            outputs=[profile_detail, profile_detail_recent]
                         )
 
                     with gr.TabItem("反馈趋势分析"):
                         with gr.Row():
-                            analysis_days = gr.Slider(7, 90, value=30, step=1, label="分析天数")
-                            analysis_btn = gr.Button("生成报表", size='sm')
-                        analysis_report = gr.HTML("点击「生成报表」查看反馈趋势与游客诉求", elem_classes="fb-report")
+                            analysis_time = build_time_dimension('feedback-analysis', '分析天数', source_selection())
+                            analysis_days = analysis_time.signal
+                        analysis_report = gr.HTML("选择时间范围后自动更新反馈趋势与游客诉求。", elem_classes="fb-report")
 
                         def _feedback_report(days, user):
                             require_section(user, 'ops')
                             """左栏显示评分统计，右栏显示游客诉求。"""
-                            data = get_feedback_analysis(days=int(days) if days else 30)
+                            selection = source_selection(days)
+                            data = get_feedback_analysis(days=0, date_range=range_pair(selection))
                             if data['total'] == 0:
                                 return "暂无反馈数据"
 
                             lines = [
-                                f"#### 📈 总览（近 {days} 天）",
+                                f"#### 📈 总览（{selection['label']}：{selection['start']} ~ {selection['end']}）",
                                 f"| 总反馈 | 均分 | 好评率(≥4) | 差评率(≤2) |",
                                 f"|--------|------|------------|------------|",
                             ]
                             total = data['total']
-                            good = sum(data['rating_breakdown'].get(str(r), 0) for r in [4, 5])
-                            bad = sum(data['rating_breakdown'].get(str(r), 0) for r in [1, 2])
+                            good = sum(count for score, count in data['rating_breakdown'].items() if float(score) >= 4)
+                            bad = sum(count for score, count in data['rating_breakdown'].items() if float(score) <= 2)
                             lines.append(
                                 f"| {total} | {data['avg_rating']}/5 | {good}/{total} ({int(good/total*100) if total else 0}%) | {bad}/{total} ({int(bad/total*100) if total else 0}%) |"
                             )
@@ -6370,9 +6463,9 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                             lines.append("")
                             lines.append("**评分分布**")
                             dist = data['rating_breakdown']
-                            lines.append(f"| 1星 | 2星 | 3星 | 4星 | 5星 |")
-                            lines.append(f"|-----|-----|-----|-----|-----|")
-                            lines.append(f"| {dist.get('1', 0)} | {dist.get('2', 0)} | {dist.get('3', 0)} | {dist.get('4', 0)} | {dist.get('5', 0)} |")
+                            lines.append('| ' + ' | '.join(key + '星' for key in SCORE_KEYS) + ' |')
+                            lines.append('| ' + ' | '.join('---' for _ in SCORE_KEYS) + ' |')
+                            lines.append('| ' + ' | '.join(str(dist.get(key, 0)) for key in SCORE_KEYS) + ' |')
 
                             # 评分趋势
                             trend = data.get('trend', [])
@@ -6427,8 +6520,6 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                     + md.render('\n'.join(left_lines)) + '</section><section aria-label="游客关注与服务痛点">'
                                     + md.render('\n'.join(lines) or '暂无游客诉求数据') + '</section></div>')
 
-                        analysis_btn.click(fn=_feedback_report, inputs=[analysis_days, user_state],
-                                           outputs=[analysis_report])
 
                         # ---- 评分分布（2026-10-08 由独立子 Tab 并进本页签最下面） ----
                         # 这张图搬过三次：原「运营数据」板块 → 2026-09-29 挪到「游客反馈」
@@ -6446,18 +6537,35 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         #   正是本节自己警告过的自指陷阱。）
                         dash_rating = gr.Image(label="评分分布", value=None, height=520, show_label=False, format="png", elem_classes="dash-chart")
 
-                        # 「刷新数据」按钮在「运营概况」子 Tab 里，但它要刷新的四个组件
-                        # 横跨两个子 Tab（汇总表/两张图在运营概况，评分分布在本页签）
-                        # —— 所以这条接线只能等到 dash_rating 构造出来之后注册。
-                        # 想把接线放回按钮旁边，就得把 dash_rating 提前构造，
-                        # 那又会把评分分布从本页签挪走。
-                        dash_btn.click(fn=_refresh_dashboard, inputs=[],
-                                       outputs=[dash_summary, dash_rating,
-                                                dash_top, dash_trend])
+                        def _analysis_time_refresh(raw, user):
+                            require_section(user, 'ops')
+                            selection = source_selection(raw)
+                            return (picker_html(selection, 'feedback-analysis', '分析天数'),
+                                    _feedback_report(raw, user),
+                                    _rating_chart(get_feedback_stats(date_range=range_pair(selection))))
+
+                        def _refresh_dashboard_with_analysis(raw, user):
+                            require_section(user, 'ops')
+                            result = list(_refresh_dashboard())
+                            selection = source_selection(raw)
+                            result[1] = _rating_chart(get_feedback_stats(date_range=range_pair(selection)))
+                            return tuple(result)
+
+                        analysis_days.input(_analysis_time_refresh, [analysis_days, user_state],
+                                            [analysis_time.picker, analysis_report, dash_rating],
+                                            trigger_mode='always_last', show_progress='hidden')
+
+                        # 切入页签沿用运营数据的原生 select 加载；重复点击已选标题时，
+                        # 本地脚本写入隐藏信号，仍通过同一个鉴权函数更新数据。
+                        dash_refresh.input(fn=_refresh_dashboard_with_analysis, inputs=[analysis_days, user_state],
+                                           outputs=[dash_summary, dash_rating, dash_top, dash_trend],
+                                           trigger_mode='always_last', show_progress='hidden')
+
+                from src.utils.operations_ai import build_analysis_panel
+                build_analysis_panel(user_state, tabs, ops_tabs, ops_ai_entry, lambda: LLM_INSTANCE,
+                                     heat_selection, profile_days, analysis_days, profile_user_dd)
 
             with gr.TabItem("后台管理", visible=False) as admin_tab_item:
-                if _has_demo:
-                    gr.Markdown(_DEMO_BANNER)
                 with gr.Tabs() as admin_tabs:
                     # 本板块第一个子 Tab（按构造顺序数，别照抄名字 —— 这个名字
                     # 从「景点管理」到「景点热度与管理」再到「景点图片与介绍」，
@@ -6465,13 +6573,18 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     with gr.TabItem("景点图片与介绍") as scenic_admin_tab:
                         gr.Markdown("### 景点图片与介绍\n保存后同步用于地图图册、景点配图和后续问答。"
                                     "导览图上的景点名称与坐标保持不变；"
-                                    "在下面新增的景点**不会**出现在导览图上（它没有坐标）。")
+                                    "新增的景点**不会**出现在导览图上（它没有坐标）。")
+                        with gr.Row():
+                            new_spot_open = gr.Button("新增景点", variant='primary', scale=0, min_width=0,
+                                                      elem_classes='scenic-editor-action', elem_id='scenic-new-open')
                         # 名单用 load_all_spots()：后台新增的景点也要能在这里选到、继续编辑。
                         # ⚠️ 这个 choices 是**建 Blocks 时**算一次的，新增完必须由
                         #    _load_spot_panel（原名 _load_admin_panel）重新下发
                         #    （否则要重启才看得到新景点）。
-                        spot_choice = gr.Dropdown([r['name'] for r in load_all_spots()],
-                                                  value=load_all_spots()[0]['name'], label="选择景点")
+                        with gr.Row(elem_id='scenic-spot-choice-row'):
+                            spot_choice = gr.Dropdown([r['name'] for r in load_all_spots()],
+                                                      value=next((s['name'] for s in load_all_spots()), None), label="选择景点",
+                                                      min_width=0, elem_id='scenic-spot-choice')
                         from src.utils.scenic_admin import image_view, delete_spot_image
                         spot_index = gr.State(0)
                         with gr.Row():
@@ -6484,35 +6597,52 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                 spot_position = gr.Markdown()
                             spot_upload = gr.Image(label="新增图片（可选，15 MB以内）", type="filepath", sources=['upload'])
                         spot_description = gr.Textbox(label="景点介绍", lines=5, max_lines=10)
-                        spot_save = gr.Button("保存景点资料", variant='primary')
                         # 删除整个景点：只对「后台新增的」生效，地图自带的由服务端拒绝。
                         # 勾选框是这道门的唯一保险 —— 删记录不可撤销（图片文件会留在盘上）。
-                        with gr.Row():
-                            spot_delete_spot = gr.Button("删除这个景点", variant="stop", size='sm')
-                            spot_delete_confirm = gr.Checkbox(label="我确认删除这个景点", value=False)
+                        with gr.Row(elem_id='scenic-editor-actions'):
+                            spot_save = gr.Button("保存景点资料", variant='primary', scale=0, min_width=0,
+                                                  elem_classes='scenic-editor-action')
+                            spot_delete_spot = gr.Button("删除这个景点", variant="stop", scale=0, min_width=0,
+                                                         elem_classes='scenic-editor-action')
+                            spot_delete_confirm = gr.Checkbox(label="我确认删除这个景点", value=False,
+                                                              scale=0, min_width=180)
                         spot_message = gr.Markdown()
 
                         # ---- 新增景点（2026-09-29）----------------------------------
                         # 用户要的三件：命名、一次贴多张图、填介绍。落成的是**不在导览图上**
                         # 的景点：地图页一个像素都不动（_build_scenic_map_html 注入的是
                         # load_attractions()，不含这一层），但数字人认识它、聊天能配它的图。
-                        with gr.Accordion("新增景点（不在导览图上）", open=False):
-                            new_spot_name = gr.Textbox(label="景点名称（2—12 字）", max_lines=1)
-                            # ⚠️ 多选靠 gr.Gallery：4.44.1 的 gr.Image 没有 file_count 参数
-                            #    （其前端 <input multiple> 恒为 undefined），而 Gallery 的
-                            #    上传端是硬编码多选的；Gallery 的 Python 签名里**也没有**
-                            #    file_count，照着 Image 的习惯写上去直接 TypeError（自检
-                            #    check_scenic_alignment.py 守着这条）。取值走 _gallery_paths()。
-                            # ⚠️ 也别照着 gr.Image 写 sources=['upload'] —— Gallery 没有
-                            #    sources 参数，写了直接 TypeError 起不来（实测踩过）。
-                            new_spot_images = gr.Gallery(label="景点图片（可一次选多张）",
-                                                         height=220, columns=4,
-                                                         object_fit="cover")
-                            new_spot_desc = gr.Textbox(
-                                label="景点介绍（20—160 字，这段文字同时是数字人的知识行）",
-                                lines=4, max_lines=6)
-                            new_spot_save = gr.Button("新增景点", variant='primary')
-                            new_spot_message = gr.Markdown()
+                        with gr.Column(visible=False, elem_id='scenic-new-overlay') as new_spot_modal:
+                            with gr.Column(elem_id='scenic-new-dialog'):
+                                gr.Markdown("### 新增景点")
+                                new_spot_name = gr.Textbox(label="景点名称（2—12 字）", max_lines=1)
+                                # 多选上传通过 Gallery 提供；保存时用 _gallery_paths() 取路径。
+                                new_spot_images = gr.Gallery(label="景点图片（可一次选多张）",
+                                                             height=220, columns=4, object_fit="cover")
+                                new_spot_desc = gr.Textbox(
+                                    label="景点介绍（20—160 字，这段文字同时是数字人的知识行）",
+                                    lines=4, max_lines=6)
+                                with gr.Row():
+                                    new_spot_save = gr.Button("新增景点", variant='primary', scale=0, min_width=0,
+                                                              elem_classes='scenic-editor-action')
+                                    new_spot_cancel = gr.Button("取消", scale=0, min_width=0,
+                                                                elem_classes='scenic-editor-action')
+                                new_spot_message = gr.Markdown()
+
+                        def _open_new_spot(user):
+                            try:
+                                require_section(user, 'console')
+                                return gr.update(visible=True), ''
+                            except PermissionError as exc:
+                                gr.Warning(str(exc))
+                                return gr.update(visible=False), ''
+
+                        new_spot_open.click(_open_new_spot, [user_state], [new_spot_modal, new_spot_message],
+                                            show_progress='hidden')
+                        new_spot_cancel.click(lambda: gr.update(visible=False), outputs=[new_spot_modal],
+                                              queue=False, show_progress='hidden')
+                        user_state.change(lambda: (gr.update(visible=False), ''),
+                                          outputs=[new_spot_modal, new_spot_message], show_progress='hidden')
 
                         def _load_spot_editor(name):
                             image, index, position = image_view(name, 0)
@@ -6562,13 +6692,14 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                 message = add_spot(user, name, description, _gallery_paths(gallery))
                             except (ValueError, PermissionError, OSError) as exc:
                                 # 出参个数必须与 click 的 outputs 一一对应，多一个少一个
-                                # gradio 会直接报错；这里用乘法写清楚「其余 8 个都不动」。
-                                return (str(exc),) + (gr.update(),) * 8
+                                # gradio 会直接报错；失败时保留浮层及已填内容。
+                                return (str(exc),) + (gr.update(),) * 10
                             names, keep = _choices_and_value((name or '').strip())
                             image, index, position = image_view(keep, 0)
                             return (message, gr.update(choices=names, value=keep),
                                     gr.update(value=''), gr.update(value=None), gr.update(value=''),
-                                    image, load_spot(keep)[1], index, position)
+                                    image, load_spot(keep)[1], index, position,
+                                    message, gr.update(visible=False))
 
                         def _delete_added_spot(user, name, confirmed):
                             if not confirmed:
@@ -6596,10 +6727,16 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                         [spot_message, spot_current, spot_upload, spot_index, spot_position])
                         new_spot_save.click(_add_new_spot, [user_state, new_spot_name, new_spot_desc, new_spot_images],
                                             [new_spot_message, spot_choice, new_spot_name, new_spot_images,
-                                             new_spot_desc, spot_current, spot_description, spot_index, spot_position])
+                                             new_spot_desc, spot_current, spot_description, spot_index, spot_position,
+                                             spot_message, new_spot_modal])
                         # ⚠️ 这个板块的自动加载（scenic_admin_tab.select）**不在这里** ——
                         #    拆顶层板块后它和 _load_heat_panel 分属两个顶层页签，
                         #    两条 .select 一起挪到了下面 _on_admin_tab_select 那一段。
+
+
+                    from src.utils.route_admin_ui import build_route_admin
+                    build_route_admin(user_state, _refresh_route_content,
+                                      refresh_route_inputs, refresh_route_outputs)
 
 
                     # ---- 对话记录 ----
@@ -6607,67 +6744,107 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     # 「运营数据」板块搬进来的）；2026-10-08 按用户要求又搬进新的
                     # 「运营数据」顶层页签里。本板块现在只剩对话记录本身。
                     with gr.TabItem("对话记录"):
-                        log_page_state = gr.State({'days': 7, 'page': 1})
+                        from src.utils.admin_record_ui import build_record_editor
+                        log_page_state = gr.State({'page': 1})
                         with gr.Row():
-                            log_days = gr.Slider(1, 30, value=7, step=1, label="查询天数")
-                            log_btn = gr.Button("查询日志", size='sm')
+                            # 2026-10-20 用户要求：去掉「查询日志」按钮，只看这个控件。
+                            # 查询本来就挂在 log_days.input 上（选完即查），按钮只是重复触发；
+                            # 按钮左边那块深色空块是信号框的外层 div.form（见
+                            # time_dimension.css 里隐藏它的那条规则），一起清掉。
+                            log_time = build_time_dimension('chat-log', '时间维度', source_selection(source='chat'))
+                            log_days = log_time.signal
                         log_table = gr.Dataframe(
                             headers=['#', '时间', '用户消息', '图片', '状态', '错误信息'],
-                            label="对话记录", row_count=PAGE_SIZE
+                            label="对话记录", row_count=PAGE_SIZE, interactive=False,
+                            height=360, elem_classes='stable-dataframe'
                         )
-                        with gr.Row():
-                            log_prev_btn = gr.Button("◀ 上一页", size='sm', scale=1)
-                            log_page_label = gr.Markdown("第 0/0 页", elem_classes="hint-text")
-                            log_next_btn = gr.Button("下一页 ▶", size='sm', scale=1)
+                        with gr.Row(elem_id='admin-chat-pagination'):
+                            log_prev_btn = gr.Button("上一页", size='sm', scale=0, min_width=0,
+                                                     elem_classes='record-page-button', elem_id='admin-chat-previous')
+                            log_page_label = gr.Markdown("第 0/0 页", elem_id='admin-chat-page-label')
+                            log_next_btn = gr.Button("下一页", size='sm', scale=0, min_width=0,
+                                                     elem_classes='record-page-button', elem_id='admin-chat-next')
                         log_status = gr.Markdown("")
                         # 点表格里的一行 → 看那一轮游客传的图。表格单元格放不下图片，
                         # 所以图片单独放在下面这个画廊里，靠 select 事件回填。
-                        gr.Markdown("*点上面表格里的任意一行，可查看该轮游客上传的图片*",
+                        gr.Markdown("*选择记录可查看完整对话并进行编辑或删除；点击「图片」列的张数可展开查看完整图片*",
                                     elem_classes="hint-text")
                         log_gallery = gr.Gallery(
-                            label="", show_label=False, columns=4, height=200,
-                            object_fit="cover", allow_preview=True,
+                            label="", show_label=False, columns=4, height=480, visible=False,
+                            object_fit="contain", allow_preview=True, preview=True, selected_index=0,
                             show_download_button=True,
-                            elem_classes="log-gallery"
+                            elem_classes="log-gallery", elem_id="admin-log-gallery"
                         )
                         # 三个事件的输出列表必须完全一致（查询/上一页/下一页），
                         # 少写一个 log_gallery 就会「翻页之后画廊里还是上一页选的图」。
                         _LOG_OUTPUTS = [log_table, log_status, log_page_label,
                                         log_page_state, log_gallery]
-                        log_btn.click(fn=_log_query, inputs=[log_days],
-                                      outputs=_LOG_OUTPUTS)
-                        log_prev_btn.click(fn=_log_prev_page, inputs=[log_page_state],
-                                           outputs=_LOG_OUTPUTS)
-                        log_next_btn.click(fn=_log_next_page, inputs=[log_page_state],
-                                           outputs=_LOG_OUTPUTS)
-                        log_table.select(fn=_log_pick, inputs=[log_page_state],
-                                         outputs=[log_gallery])
+                        def _admin_log_query(days, user):
+                            require_section(user, 'console')
+                            return _log_query(days)
 
-                    with gr.TabItem("使用建议记录"):
-                        gr.Markdown('仅供内部查看的数字人使用建议；游客评论区的景区、景点评价独立保存。')
+                        def _admin_log_reload(state, user):
+                            require_section(user, 'console')
+                            return _query_logs((state or {}).get('range', (state or {}).get('days')), state)
+
+                        def _admin_log_prev(state, user):
+                            require_section(user, 'console')
+                            return _log_prev_page(state)
+
+                        def _admin_log_next(state, user):
+                            require_section(user, 'console')
+                            return _log_next_page(state)
+
+                        def _admin_log_gallery(state, user, event: gr.SelectData):
+                            require_section(user, 'console')
+                            return _log_pick(event, state)
+
+                        def _sync_log_time(raw, user):
+                            require_section(user, 'console')
+                            return picker_html(source_selection(raw, 'chat'), 'chat-log', '时间维度')
+
+                        log_days.input(_admin_log_query, [log_days, user_state], _LOG_OUTPUTS,
+                                       trigger_mode='always_last', show_progress='hidden').then(
+                            _sync_log_time, [log_days, user_state], log_time.picker)
+                        log_prev_btn.click(_admin_log_prev, [log_page_state, user_state], _LOG_OUTPUTS)
+                        log_next_btn.click(_admin_log_next, [log_page_state, user_state], _LOG_OUTPUTS)
+                        log_table.select(_admin_log_gallery, [log_page_state, user_state], log_gallery)
+                        build_record_editor(user_state, 'chat', log_page_state, log_table,
+                                            _admin_log_reload, _LOG_OUTPUTS)
+
+                    with gr.TabItem("产品建议记录", elem_id='admin-suggestion-tab'):
+                        gr.Markdown('仅供内部查看的产品建议；游客评论区的景区、景点评价独立保存。')
                         fb_page_state = gr.State({'page': 1})
-                        fb_refresh_btn = gr.Button("刷新反馈", size='sm')
+                        suggestion_time = build_time_dimension('suggestion-query', '产品建议查询天数', source_selection())
+                        fb_days = suggestion_time.signal
+                        fb_title_refresh = gr.Textbox(value='', visible=False, elem_id='admin-suggestion-refresh')
                         fb_table = gr.Dataframe(
                             headers=['#', '时间', '景点', '评分', '评论'],
-                            label="反馈记录", row_count=FB_PAGE_SIZE
+                            label="反馈记录", row_count=FB_PAGE_SIZE, interactive=False,
+                            height=360, elem_classes='stable-dataframe'
                         )
-                        with gr.Row():
-                            fb_prev_btn = gr.Button("◀ 上一页", size='sm', scale=1)
-                            fb_page_label = gr.Markdown("第 0/0 页", elem_classes="hint-text")
-                            fb_next_btn = gr.Button("下一页 ▶", size='sm', scale=1)
+                        with gr.Row(elem_id='admin-suggestion-pagination'):
+                            fb_prev_btn = gr.Button("上一页", size='sm', scale=0, min_width=0,
+                                                    elem_classes='record-page-button', elem_id='admin-suggestion-previous')
+                            fb_page_label = gr.Markdown("第 0/0 页", elem_id='admin-suggestion-page-label')
+                            fb_next_btn = gr.Button("下一页", size='sm', scale=0, min_width=0,
+                                                    elem_classes='record-page-button', elem_id='admin-suggestion-next')
                         fb_fb_status = gr.Markdown("")
 
                         def _fb_query(page_state, user):
                             """分页查询反馈"""
                             require_section(user, 'console')
+                            selection = (page_state or {}).get('range') or source_selection((page_state or {}).get('days'))
+                            date_range = range_pair(selection)
+                            days = (page_state or {}).get('days')
                             page = page_state.get('page', 1) if page_state else 1
-                            total = count_feedback(days=30)
+                            total = count_feedback(days=0, date_range=date_range)
                             total_pages = max(1, (total + FB_PAGE_SIZE - 1) // FB_PAGE_SIZE)
                             page = max(1, min(page, total_pages))
                             offset = (page - 1) * FB_PAGE_SIZE
-                            items = get_feedback(days=30, offset=offset, count=FB_PAGE_SIZE)
+                            items = get_feedback(days=0, offset=offset, count=FB_PAGE_SIZE, date_range=date_range)
 
-                            new_state = {'page': page}
+                            new_state = {'page': page, 'days': days, 'items': items, 'offset': offset, 'range': selection}
 
                             if not items:
                                 return (gr.update(value=[]),
@@ -6679,18 +6856,17 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                             # 只是整行错位一格。
                             rows = [[offset + i + 1, f['timestamp'][:16].replace('T', ' '),
                                      f.get('spot') or '全站',
-                                     '★' * f['rating'] + '☆' * (5 - f['rating']),
+                                     stars_text(f['rating']),
                                      f.get('comment', '')[:60]]
                                     for i, f in enumerate(items)]
-                            stats = get_feedback_stats()
-                            s = f"共 {stats['count']} 条 | 均分 {stats['avg_rating']}/5 | 第 {page}/{total_pages} 页"
+                            s = f"共 {total} 条产品建议 | 第 {page}/{total_pages} 页"
                             return (gr.update(value=rows), s,
                                     gr.update(value=f"第 {page}/{total_pages} 页"),
                                     new_state)
 
-                        def _fb_refresh(user):
+                        def _fb_refresh(user, days=None):
                             """刷新反馈（重置到第1页）"""
-                            return _fb_query({'page': 1}, user)
+                            return _fb_query({'page': 1, 'days': days if type(days) is int else None, 'range': source_selection(days)}, user)
 
                         def _fb_prev_page(page_state, user):
                             """上一页"""
@@ -6700,72 +6876,96 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                             return _fb_query(page_state, user)
 
                         def _fb_next_page(page_state, user):
-                            """下一页"""
-                            if page_state is None:
-                                return _fb_query({'page': 1}, user)
-                            total = count_feedback(days=30)
-                            total_pages = max(1, (total + FB_PAGE_SIZE - 1) // FB_PAGE_SIZE)
-                            page_state['page'] = min(total_pages, page_state.get('page', 1) + 1)
-                            return _fb_query(page_state, user)
+                            state = dict(page_state or {})
+                            state['page'] = state.get('page', 1) + 1
+                            return _fb_query(state, user)
 
-                        fb_refresh_btn.click(fn=_fb_refresh, inputs=[user_state],
-                                             outputs=[fb_table, fb_fb_status, fb_page_label, fb_page_state])
+                        def _sync_suggestion_time(raw, user):
+                            require_section(user, 'console')
+                            return picker_html(source_selection(raw), 'suggestion-query', '产品建议查询天数')
+
+                        fb_days.input(_fb_refresh, [user_state, fb_days],
+                                      [fb_table, fb_fb_status, fb_page_label, fb_page_state],
+                                      trigger_mode='always_last', show_progress='hidden').then(
+                            _sync_suggestion_time, [fb_days, user_state], suggestion_time.picker)
+                        # 切入时由 admin_tabs.select 加载；重复点击已选标题时由本地脚本发出刷新信号。
+                        fb_title_refresh.input(fn=_fb_refresh, inputs=[user_state, fb_days],
+                                               outputs=[fb_table, fb_fb_status, fb_page_label, fb_page_state],
+                                               trigger_mode='always_last', show_progress='hidden').then(
+                            _sync_suggestion_time, [fb_days, user_state], suggestion_time.picker)
                         fb_prev_btn.click(fn=_fb_prev_page, inputs=[fb_page_state, user_state],
                                           outputs=[fb_table, fb_fb_status, fb_page_label, fb_page_state])
                         fb_next_btn.click(fn=_fb_next_page, inputs=[fb_page_state, user_state],
                                           outputs=[fb_table, fb_fb_status, fb_page_label, fb_page_state])
+
+                        build_record_editor(user_state, 'feedback', fb_page_state, fb_table,
+                                            _fb_query, [fb_table, fb_fb_status, fb_page_label, fb_page_state])
+
+                    with gr.TabItem('游客评论审核') as comment_admin_tab:
+                        from src.utils.review_moderation_ui import build_review_moderation_panel
+                        build_review_moderation_panel(user_state, comment_admin_tab,
+                                                      parent_tab=admin_tab_item)
 
                     # ---- 形象与音色管理 ----
                     # 2026-09-29 由「形象管理」改名：这个板块里本来就有整套音色库
                     # （voice_avatar / voice_gender / voice_allowed / voice_default /
                     #   voice_catalog_save…），旧名字看不出来。改的是**板块名**，
                     # 组件名、事件接线、CSS 一个字都没动。
-                    with gr.TabItem("形象与音色管理"):
+                    with gr.TabItem("形象与音色管理", elem_id='avatar-admin-tab') as avatar_admin_tab:
                         gr.Markdown("### 管理数字人形象")
                         avatars_gallery = gr.Gallery(
-                            value=[p for _, p in list_avatars()],
+                            value=live2d_avatars.previews() + [(p, n) for n, p in list_avatars()],
                             label="当前形象", columns=4, height=400,
                             allow_preview=True, elem_classes="avatar-gallery"
                         )
                         avatars_label = gr.Markdown("")
+                        gr.Markdown("### Live2D 实时形象\n选择形象查看实时预览，并在下方“形象音色库”中设置其声音类型、可用音色和默认音色。")
+                        live2d_admin_select = gr.Dropdown(
+                            choices=live2d_avatars.names(), value=_LIVE2D_CHOICE,
+                            label="预览 Live2D 形象", elem_id='admin-live2d-avatar')
+                        live2d_admin_preview = gr.HTML(
+                            _build_live2d_html(height=360, preview=True), elem_id='admin-live2d-preview')
+
+                        def _preview_live2d(name):
+                            return _build_live2d_html(height=360, avatar_name=name, preview=True)
+
+                        live2d_admin_select.change(_preview_live2d, live2d_admin_select, live2d_admin_preview,
+                                                   show_progress='hidden')
                         with gr.Row():
                             # 左：添加形象
                             with gr.Column(scale=1):
-                                gr.Markdown("**添加形象**")
+                                gr.Markdown("**添加照片形象**")
                                 add_name = gr.Textbox(label="形象名称", placeholder="给新形象起个名字...")
                                 add_file = gr.File(label="上传图片", file_types=["image"])
-                                add_btn = gr.Button("添加形象", variant='primary')
+                                add_btn = gr.Button("添加形象", variant='primary', scale=0, min_width=0,
+                                                    elem_classes='avatar-admin-action')
                                 add_status = gr.Markdown("")
 
                             # 右：编辑形象
                             with gr.Column(scale=1):
-                                gr.Markdown("**编辑形象**")
+                                gr.Markdown("**编辑照片形象**")
                                 edit_select = gr.Dropdown(
                                     label="选择要编辑的形象",
                                     choices=[n for n, _ in list_avatars()]
                                 )
                                 edit_new_name = gr.Textbox(label="重命名（可选）", placeholder="留空则不更名")
                                 edit_new_file = gr.File(label="替换图片（可选）", file_types=["image"])
-                                with gr.Row():
-                                    edit_save_btn = gr.Button("保存修改", variant='primary')
-                                    edit_del_btn = gr.Button("删除形象", variant='stop')
+                                with gr.Row(elem_id='avatar-edit-actions'):
+                                    edit_save_btn = gr.Button("保存修改", variant='primary', scale=0, min_width=0,
+                                                             elem_classes='avatar-admin-action')
+                                    edit_del_btn = gr.Button("删除形象", variant='stop', scale=0, min_width=0,
+                                                            elem_classes='avatar-admin-action')
                                 edit_status = gr.Markdown("")
 
-                        # ⚠️ 这两个函数刷新的是**首页那个「选择形象」下拉框的 choices**，
-                        # 而那个下拉框的第一项是「导游小灵」。必须把 _LIVE2D_CHOICE
-                        # 一起放进去 —— Gradio 在 choices 被整个替换时，会把不在新
-                        # choices 里的选中值丢掉，于是后台只要点一次「添加形象」，首页
-                        # 就会从实时模式莫名跳回照片模式。
-                        # 注意 edit_select（「选择要编辑的形象」）**不加**：小灵不是
-                        # avatars/ 下的文件，不可编辑也不可删除。
+                        # 首页和音色库包含 Live2D 与照片；图片编辑器只处理照片文件。
                         def _refresh_avatar_names():
-                            return [_LIVE2D_CHOICE] + [n for n, _ in list_avatars()]
+                            return personal_settings.avatar_names()
 
                         def _refresh_all_avatars():
                             avatars = list_avatars()
-                            paths = [p for _, p in avatars]
-                            names = [_LIVE2D_CHOICE] + [n for n, _ in avatars]
-                            info = f"共 {len(avatars)} 个形象"
+                            paths = live2d_avatars.previews() + [(p, n) for n, p in avatars]
+                            names = [n for n, _ in avatars]
+                            info = f"共 {len(paths)} 个形象 · Live2D {len(live2d_avatars.names())} 个 · 照片 {len(avatars)} 个"
                             return gr.update(value=paths), info, gr.update(choices=names)
 
                         def _add_avatar(name, file):
@@ -6836,74 +7036,11 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                             outputs=[avatars_gallery, avatars_label, edit_select, edit_new_name, edit_status, avatar_dropdown]
                         )
 
-                        gr.Markdown("### 形象音色库\n每个形象单独选择可用音色与默认音色；前端只显示匹配的声音类型。")
-                        voice_avatar = gr.Dropdown(_refresh_avatar_names(), value=_LIVE2D_CHOICE, label="配置音色的形象")
-                        voice_gender = gr.Radio(['男声', '女声'], label="形象声音类型")
-                        voice_allowed = gr.Dropdown(avatar_voices.catalogue(), multiselect=True, label="该形象可选音色")
-                        voice_default = gr.Dropdown(avatar_voices.catalogue(), label="该形象默认音色")
-                        voice_config_save = gr.Button("保存形象音色库", variant="primary")
-                        voice_config_status = gr.Markdown()
-
-                        gr.Markdown("### 编辑全部音色\n可修改名称、声音类型与 Edge TTS 标识，也可新增服务支持的音色。")
-                        voice_edit = gr.Dropdown(avatar_voices.catalogue(), label="选择要编辑的音色（留空为新增）", interactive=True)
-                        voice_engine = gr.Textbox(label="Edge TTS 音色标识")
-                        voice_label = gr.Textbox(label="显示名称")
-                        voice_type = gr.Radio(['男声', '女声'], value='女声', label="音色声音类型")
-                        voice_catalog_save = gr.Button("保存音色", variant="primary")
-                        voice_catalog_status = gr.Markdown()
-
-                        def _load_voice_config(name):
-                            c = avatar_voices.config(name)
-                            choices, default = avatar_voices.selection(name)
-                            return (c['gender'] if c['gender'] in ('男声','女声') else None,
-                                    gr.update(choices=avatar_voices.catalogue(), value=[k for _,k in choices]),
-                                    gr.update(choices=choices, value=default))
-
-                        def _voice_default_options(ids, current):
-                            choices = [(label, key) for label,key in avatar_voices.catalogue() if key in (ids or [])]
-                            return gr.update(choices=choices, value=current if current in (ids or []) else (choices[0][1] if choices else None))
-
-                        def _save_voice_config(user, name, gender, ids, default, selected_avatar):
-                            try:
-                                avatar_voices.save_config(user, name, gender, ids, default)
-                                choices, current = avatar_voices.selection(selected_avatar)
-                                return '形象音色库已保存。', gr.update(choices=choices, value=current)
-                            except (ValueError, PermissionError, OSError) as exc:
-                                return str(exc), gr.update()
-
-                        def _load_voice_entry(key):
-                            record = avatar_voices.read()['voices'].get(key, {})
-                            return key or '', record.get('label', ''), record.get('gender', '女声')
-
-                        def _save_voice_entry(user, old, key, label, gender, selected_avatar):
-                            try:
-                                avatar_voices.save_voice(user, old, key, label, gender)
-                                catalogue = avatar_voices.catalogue()
-                                choices, current = avatar_voices.selection(selected_avatar)
-                                return ('音色已保存。', gr.update(choices=catalogue, value=key.strip()),
-                                        gr.update(choices=catalogue), gr.update(choices=choices, value=current))
-                            except (ValueError, PermissionError, OSError) as exc:
-                                return str(exc), gr.update(), gr.update(), gr.update()
-
-                        voice_avatar.change(_load_voice_config, [voice_avatar], [voice_gender, voice_allowed, voice_default], show_progress="hidden")
-                        voice_allowed.change(_voice_default_options, [voice_allowed, voice_default], [voice_default], show_progress="hidden")
-                        voice_config_save.click(_save_voice_config,
-                            [user_state, voice_avatar, voice_gender, voice_allowed, voice_default, avatar_dropdown],
-                            [voice_config_status, voice_select], show_progress="hidden")
-                        voice_edit.change(_load_voice_entry, [voice_edit], [voice_engine, voice_label, voice_type], show_progress="hidden")
-                        voice_catalog_save.click(_save_voice_entry,
-                            [user_state, voice_edit, voice_engine, voice_label, voice_type, avatar_dropdown],
-                            [voice_catalog_status, voice_edit, voice_allowed, voice_select], show_progress="hidden")
-                        # Refresh the editable avatar list after additions, renames and deletions.
-                        def _refresh_voice_avatar(name):
-                            names = _refresh_avatar_names()
-                            return gr.update(choices=names, value=name if name in names else _LIVE2D_CHOICE)
-                        for event in (avatar_add_event, avatar_edit_event, avatar_delete_event):
-                            event.then(_refresh_voice_avatar, [voice_avatar], [voice_avatar], show_progress="hidden")
-                        admin_tabs.select(_load_voice_config, [voice_avatar], [voice_gender, voice_allowed, voice_default], show_progress="hidden")
+                        build_voice_admin(user_state, _refresh_avatar_names, avatar_dropdown, language_select, voice_select,
+                                          avatar_admin_tab, [avatar_add_event, avatar_edit_event, avatar_delete_event])
 
                     # ---- 用户管理 ----
-                    with gr.TabItem("用户管理"):
+                    with gr.TabItem("用户管理", elem_id='user-admin-tab'):
                         gr.Markdown("### 管理用户账号")
 
                         _initial_users = list_users()
@@ -6913,22 +7050,6 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         # gradio 的 Dropdown 支持 (标签, 值) 这种元组选项，回调拿到的
                         # 就是值本身，所以 set_user_role 收到 'staff' 这类键，不必再翻一次。
                         _role_choices = [(spec['label'], key) for key, spec in ROLES.items()]
-
-                        def _role_scope(spec):
-                            """一个角色能看到哪些板块，写成一句话放在界面上。
-                            没有这行的话「产品开发人员」和「后台管理员」从名字上分不出
-                            差别（一个多一块「运营数据」），选错了页面上没有任何提示。
-                            """
-                            if spec['ops'] and spec['console']:
-                                return '全部板块'
-                            extra = [n for n, on in (('运营数据', spec['ops']),
-                                                     ('后台管理', spec['console']),
-                                                     ('工作反馈', spec.get('work'))) if on]
-                            return ('前台四板块＋' + '＋'.join(extra)) if extra else '前台四板块'
-
-                        gr.Markdown("角色可见范围：" + "；".join(
-                            "%s＝%s" % (spec['label'], _role_scope(spec))
-                            for spec in ROLES.values()))
 
                         def _refresh_user_list():
                             users = list_users()
@@ -6948,7 +7069,8 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
 
                         user_table = gr.Dataframe(
                             headers=['用户名', '角色', '状态', '最后登录'],
-                            label="用户列表", row_count=8,
+                            label="用户列表", row_count=8, interactive=False,
+                            height=360, elem_classes='stable-dataframe', elem_id='admin-user-table',
                             value=[[u['username'], role_label(u.get('role')), u.get('status', 'active'),
                                     u.get('last_login', '-')[:16] if u.get('last_login') else '-']
                                    for u in _initial_users]
@@ -6956,16 +7078,19 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                         user_status = gr.Markdown("")
 
                         with gr.Row():
-                            with gr.Column(scale=1):
+                            with gr.Column(scale=1, elem_id='user-create-form'):
                                 gr.Markdown("**新增用户**")
-                                new_user_name = gr.Textbox(label="用户名", placeholder="输入新用户名...")
+                                with gr.Row(elem_id='user-create-identity-row'):
+                                    with gr.Column(scale=1, min_width=0):
+                                        new_user_name = gr.Textbox(label="用户名", placeholder="输入新用户名...", min_width=0)
+                                    with gr.Column(scale=1, min_width=0):
+                                        new_user_role = gr.Dropdown(
+                                            label="角色", choices=_role_choices, value='user', min_width=0)
+                                new_user_phone = gr.Textbox(label="电话号码", placeholder="输入电话号码...")
+                                new_user_email = gr.Textbox(label="邮箱", placeholder="输入邮箱...")
                                 new_user_pwd = gr.Textbox(label="密码", type="password", placeholder="输入密码...")
-                                new_user_phone = gr.Textbox(label="电话号码（必填）")
-                                new_user_email = gr.Textbox(label="邮箱（必填）")
-                                new_user_role = gr.Dropdown(
-                                    label="角色", choices=_role_choices, value='user',
-                                    info="决定这个账号登录后能看到哪些板块")
-                                new_user_btn = gr.Button("新增用户", variant='primary', size='sm')
+                                new_user_btn = gr.Button("新增用户", variant='primary', size='sm', scale=0, min_width=0,
+                                                         elem_classes='user-admin-action')
                                 new_user_msg = gr.Markdown("")
 
                             with gr.Column(scale=1):
@@ -6974,23 +7099,28 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                     label="选择用户", choices=_initial_names,
                                     value=_initial_names[0] if _initial_names else None
                                 )
-                                with gr.Row():
-                                    ban_btn = gr.Button("封禁", variant='stop', size='sm')
-                                    unban_btn = gr.Button("解封", size='sm')
+                                with gr.Row(elem_id='user-ban-actions'):
+                                    ban_btn = gr.Button("封禁", variant='stop', size='sm', scale=0, min_width=0,
+                                                        elem_classes='user-admin-action')
+                                    unban_btn = gr.Button("解封", size='sm', scale=0, min_width=0,
+                                                          elem_classes='user-admin-action')
                                 # 改角色复用同一个「选择用户」下拉，不另开一个 ——
                                 # 两个都叫「选择用户」的下拉并排摆着，改角色时点错那个
                                 # 的表现是「封禁了本该升职的人」，页面上不会报错。
-                                new_role = gr.Dropdown(
-                                    label="新角色", choices=_role_choices, value='user',
-                                    info="改完立即生效，被改的人需要重新登录")
-                                role_btn = gr.Button("修改角色", variant='primary', size='sm')
+                                with gr.Row(elem_id='user-role-row'):
+                                    new_role = gr.Dropdown(
+                                        label="新角色", choices=_role_choices, value='user', scale=1, min_width=0,
+                                        info="改完立即生效，被改的人需要重新登录", elem_id='user-role-picker')
+                                    role_btn = gr.Button("修改角色", variant='primary', size='sm', scale=0, min_width=0,
+                                                         elem_classes='user-admin-action', elem_id='user-role-save')
                                 ban_msg = gr.Markdown("")
                                 role_msg = gr.Markdown("")
 
-                            with gr.Column(scale=1):
-                                gr.Markdown("**清理僵尸账号**")
-                                gr.Markdown("*删除40天未登录的普通用户*")
-                                cleanup_btn = gr.Button("清理僵尸账号", variant='stop', size='sm')
+                                gr.Markdown("---")
+                                gr.Markdown("**清理僵尸账号**", elem_id='user-cleanup-heading')
+                                gr.Markdown("*删除40天未登录的普通用户*", elem_id='user-cleanup-description')
+                                cleanup_btn = gr.Button("清理僵尸账号", variant='primary', size='sm', elem_id='admin-cleanup',
+                                                        scale=0, min_width=0, elem_classes='user-admin-action')
                                 cleanup_msg = gr.Markdown("")
 
                         # 事件绑定
@@ -7090,9 +7220,9 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 # 两条各自共用一个输出列表：它们干的是同一件事，输出必须逐个对齐，
                 # 分开写两份迟早改漏一处。
                 #
-                # 注意：**重复点当前已选中的那个 Tab 不会再触发**（同理），所以停在
-                # 「运营数据」上想刷新最新数字，仍然用它里面的「刷新数据」按钮。
-                def _on_ops_tab_select(profile_user, user):
+                # 原生 select 仅在切换页签时触发；用户对话分析的标题重复点击
+                # 由 dialogue_analysis.js 补充，直接刷新该页数据。
+                def _on_ops_tab_select(profile_user, user, analysis_range=None, profile_range=None):
                     """运营概况 / 多维度游客画像 / 用户画像 / 反馈趋势分析 自动加载。"""
                     # ⚠️ `_refresh_profile` 返回 3 元组，所以这里是**直接相加**，
                     # 不再给它套一层括号 —— 多套一层就会把整个元组当成一个元素塞进去，
@@ -7100,33 +7230,40 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     # 把 profile_user 传进来（而不是每次都传 None）是为了让管理员切到别的
                     # 子 Tab 再切回来时，选中的用户不会被重置成列表第一个。
                     require_section(user, 'ops')
-                    return (_refresh_dashboard() + _refresh_profile(30)
+                    return (_refresh_dashboard_with_analysis(analysis_range, user) + _refresh_profile(profile_range)
                             + _refresh_user_profiles(profile_user)
-                            + (_feedback_report(30, user),))
+                            + (_feedback_report(analysis_range, user),
+                               picker_html(source_selection(analysis_range), 'feedback-analysis', '分析天数'),
+                               picker_html(source_selection(profile_range, 'chat'), 'visitor-profile', '分析天数')))
 
-                # 顺序：dashboard 4 + profile 3 + user 4 + analysis 1 = 12。
+                # 顺序：dashboard 4 + profile 3 + user 5 + analysis 1 = 13，再加两个
+                # 时间选择器的回填 = 15。user 那 5 项里详情是**左右两栏**，
+                # `_refresh_user_profiles` 与它一一对应（右栏紧跟在左栏后面）。
                 _OPS_TAB_OUTPUTS = [
                     dash_summary, dash_rating, dash_top, dash_trend,
                     profile_head, profile_dim_a, profile_dim_b,
                     profile_user_dd, profile_stats, profile_table, profile_detail,
-                    analysis_report]
+                    profile_detail_recent,
+                    analysis_report, analysis_time.picker, profile_time.picker]
 
-                def _on_admin_tab_select(user):
+                def _on_admin_tab_select(user, log_range=None, feedback_range=None):
                     """游客反馈记录 / 对话记录 自动加载。顺序：fb 4 + log 5 = 9。"""
                     require_section(user, 'console')
-                    return _fb_refresh(user) + _log_query(7)
+                    return (_fb_refresh(user, feedback_range) + _log_query(log_range) +
+                            (picker_html(source_selection(log_range, 'chat'), 'chat-log', '时间维度'),
+                             picker_html(source_selection(feedback_range), 'suggestion-query', '产品建议查询天数')))
 
                 _ADMIN_TAB_OUTPUTS = [
                     fb_table, fb_fb_status, fb_page_label, fb_page_state,
-                    log_table, log_status, log_page_label, log_page_state, log_gallery]
+                    log_table, log_status, log_page_label, log_page_state, log_gallery, log_time.picker, suggestion_time.picker]
 
-                ops_tab_item.select(fn=_on_ops_tab_select, inputs=[profile_user_dd, user_state],
+                ops_tab_item.select(fn=_on_ops_tab_select, inputs=[profile_user_dd, user_state, analysis_days, profile_days],
                                     outputs=_OPS_TAB_OUTPUTS)
-                ops_tabs.select(fn=_on_ops_tab_select, inputs=[profile_user_dd, user_state],
+                ops_tabs.select(fn=_on_ops_tab_select, inputs=[profile_user_dd, user_state, analysis_days, profile_days],
                                 outputs=_OPS_TAB_OUTPUTS)
-                admin_tab_item.select(fn=_on_admin_tab_select, inputs=[user_state],
+                admin_tab_item.select(fn=_on_admin_tab_select, inputs=[user_state, log_days, fb_days],
                                       outputs=_ADMIN_TAB_OUTPUTS)
-                admin_tabs.select(fn=_on_admin_tab_select, inputs=[user_state],
+                admin_tabs.select(fn=_on_admin_tab_select, inputs=[user_state, log_days, fb_days],
                                   outputs=_ADMIN_TAB_OUTPUTS)
 
                 # 还要再补两条：上面 *_tab_item.select 只在「从别的顶层页签切进来」时发，
@@ -7139,13 +7276,33 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 # 这两个名字都改过很多轮了，别照抄注释里的名字，去数构造顺序。
                 #
                 # 与上面四条互不冲突，各管一头：这管「切进来」，那管「切回来」。
-                ops_tab_item.select(_load_heat_panel, [heat_day], [heat_plot, heat_table])
+                # 首次进入运营数据时，按所选时间维度加载图表。
+                ops_tab_item.select(_load_heat_panel, heat_inputs, heat_outputs)
                 admin_tab_item.select(_load_spot_panel, [spot_choice],
                                       [spot_current, spot_description, spot_index,
                                        spot_position, spot_choice])
 
-        # 页脚
-        gr.HTML('<div class="footer">旗山万佛寺 AI 数字导游 · 管理后台</div>')
+            # 志愿者无需进入其他后台板块，即可独立使用专区；手机端同样可用。
+            with gr.TabItem('志愿者专区', visible=False, id='volunteer-zone', elem_id='volunteer-zone') as volunteer_tab_item:
+                volunteer_panel = build_volunteer_panel(user_state)
+                volunteer_tab_item.select(volunteer_panel.refresh, volunteer_panel.inputs,
+                                          volunteer_panel.outputs, show_progress='hidden')
+
+            def volunteer_tab_access(user):
+                try:
+                    account = current_account(user)
+                    return gr.update(visible=can_open(account['role'], 'volunteer'))
+                except PermissionError:
+                    return gr.update(visible=False)
+            user_state.change(volunteer_tab_access, [user_state], volunteer_tab_item, queue=False, show_progress='hidden')
+
+            with gr.TabItem('工作反馈', visible=False, id='work-feedback', elem_id='work-feedback-tab') as work_tab_item:
+                work_workspace, work_outputs, work_query_inputs, work_selection = build_work_feedback_panel(user_state)
+                work_tab_item.select(work_workspace, [user_state, *work_query_inputs], work_outputs,
+                                     show_progress='hidden')
+
+            from src.utils.scenic_sites_ui import build_site_admin
+            scenic_mutation_events = build_site_admin(user_state)
 
         # =================================================================
         # 登录 / 注册 / 登出 事件
@@ -7231,9 +7388,11 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     gr.update(value=_LIVE2D_CHOICE), [], gr.update(value=None),
                     ) + _visit_pick_outputs('')
 
-        def handle_login(username, password, device_raw):
-            ok, msg, user = login(username, password)
+        def handle_login(username, password, device_raw, request=None):
+            agent = request.headers.get('user-agent', '') if request else ''
+            ok, msg, user = login(username, password, device=device_raw, user_agent=agent)
             if ok:
+                user = dict(user, service_scenic_id=scenic_sites.active_id())
                 role_text = role_label(user['role'])
                 # 角色 → 能看哪两块后台板块。判据全在 user_auth.ROLES 那张表里
                 # （唯一定义处），这里只负责取用，不再写 if role == 'admin'：
@@ -7242,11 +7401,9 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 #   景区工作者    运营数据
                 #   普通游客      两块都没有
                 #
-                # 移动端两块**都不下发**，任何角色一视同仁 —— 手机上只有
-                # 「AI 数字导游」和「景区地图」。位置在这里而不是前端藏一下：
-                # 页签就是靠下面这两行 gr.update(visible=…) 显隐的，在这里 AND 掉，
-                # 标签根本不会被渲染出来。
-                on_mobile = _device_is_mobile(device_raw)  # 模块级那个
+                # 手机端保留前台四板块及角色获准的工作区，不开放两个后台页签。
+                # 开发人员已在认证阶段拦截；使用认证返回的综合设备检测结果。
+                on_mobile = _device_is_mobile(user['client_device'])
                 show_ops = can_open(user['role'], 'ops') and not on_mobile
                 show_admin = can_open(user['role'], 'console') and not on_mobile
                 return (
@@ -7281,14 +7438,12 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                     gr.update(),                             # header_row
                     gr.update(),                             # tabs
                     gr.update(),                             # user_info
-                    gr.update(),                             # admin_tab_item
+                    gr.update(visible=False),                # admin_tab_item
                     _login_msg_html(f"❌ {msg}", False),      # login_msg
                     _admin_tab_js(False, False),             # admin_tab_hider
                     _login_hider_js(False),                  # login_hider
                     gr.update(),                             # route_hider（不动，见上）
-                    # 登录失败：两个后台页签一律不动 —— 失败分支本来就该「什么都不改」，
-                    # 此刻页签是 hidden，乱下发一次 visible=True 反而会把后台露出来。
-                    gr.update(),                             # ops_tab_item
+                    gr.update(visible=False),                # ops_tab_item
                     gr.update(visible=False),                # personal_page
                     gr.update(visible=False),                # work_tab_item
                 ) + _reset_chat_session()
@@ -7299,7 +7454,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
         # gr.update()，少一个就会**整体错位**（gradio 按位置配对，报错都不报）。
         TAB_TAIL = 9
 
-        def _submit(username, password, device_raw, mode, phone, email, confirm):
+        def _submit(username, password, device_raw, mode, phone, email, confirm, request: gr.Request = None):
             """设计稿里只有**一颗**胶囊提交按钮，登录和注册共用它 —— 按页签分派。
 
             返回值 = SESSION_OUTPUTS + [用户名, 密码, 模式, 按钮文字, 高亮条]。
@@ -7314,7 +7469,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
             """
             if mode != 'register':
                 # 登录：不改页签，尾部输出全部 no-op
-                return handle_login(username, password, device_raw) + tuple(gr.update() for _ in range(TAB_TAIL))
+                return handle_login(username, password, device_raw, request) + tuple(gr.update() for _ in range(TAB_TAIL))
             # 两次密码不一致就地拦下。放在 register() 之前：那边的报错文案是
             # 「账号已存在」这类**身份**冲突，和「你两次打的不一样」不是一回事，
             # 混在一条消息里会让人以为账号被别人占了。
@@ -7378,29 +7533,20 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                                 login_hider, route_hider, ops_tab_item, personal_page, work_tab_item]
         SESSION_TAIL_OUTPUTS = [chatbot, chat_history_state, pending_msg,
                                 render_payload, avatar_dropdown,
-                                pending_images, user_image,
-                                route_signal, route_pick_msg,
-                                route_btns[0], route_btns[1],
-                                route_btns[2], route_btns[3]]
+                                pending_images, user_image] + VISIT_PICK_OUTPUTS
         SESSION_OUTPUTS = SESSION_HEAD_OUTPUTS + SESSION_TAIL_OUTPUTS
         assert len(SESSION_TAIL_OUTPUTS) == len(_reset_chat_session()), (
             'SESSION_OUTPUTS 的尾部与 _reset_chat_session() 的返回值项数对不上：'
             '%d vs %d。多一项少一项都会让登录时整条链**静默错位**。'
             % (len(SESSION_TAIL_OUTPUTS), len(_reset_chat_session())))
 
-        # 让浏览器报一次「这是不是手机」。判据（写在一处，别在别处再抄一份）：
-        #   窄于 640 —— 与 app 自己那份窄屏样式表同一个断点（见 MOBILE_CSS）；
-        #   或者 窄于 1024 且主指针是粗的 —— 这条专门接**横屏手机**（844 宽，
-        #   只按宽度判会掉回桌面版式，管理后台就露出来了）。
-        # 为什么还要 1024 这个上界：部署目标里有触摸一体机（1680x1050），
-        # 那种机器 pointer 也是 coarse，只按指针判会把一体机的后台一起关掉。
+        # 页面加载和点击登录时均重新检测设备，避免快速登录或横竖屏切换沿用旧值。
+        # 手机 UA、移动设备标志、触摸版 iPad 及小屏粗指针按移动端处理；
+        # 电脑缩窄窗口不影响开发人员登录，大屏触摸一体机也可使用后台。
         # 箭头函数里一个反引号都不许有（Gradio 会把整串包进模板字面量，成对也不行）。
         demo.load(
             None, None, device_state,
-            js="() => ((window.matchMedia('(max-width: 640px)').matches"
-               " || (window.matchMedia('(max-width: 1024px)').matches"
-               " && window.matchMedia('(pointer: coarse)').matches))"
-               " ? 'mobile' : 'desktop')"
+            js="() => " + _LOGIN_DEVICE_EXPRESSION
         )
 
         # 页签切换：只换模式和高亮，读都不读输入框 —— 所以切页签不会丢用户已经敲的字。
@@ -7435,8 +7581,8 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
         def _reset_frontend_panels():
             return (gr.update(visible=False), '', gr.update(choices=[], value=None), 0, '', '',
                     gr.update(value=None), gr.update(value=visit_planner.GPS_LOCATION), visit_planner.overview(), '请选择一条路线和当前位置。',
-                    '', visit_planner.location_status(''), '', '', 5,
-                    '', '', 5, '', '', gr.update(value=None))
+                    '', visit_planner.location_status(''), '', '', None,
+                    '', '', None, '', '', gr.update(value=None))
 
         frontend_panel_outputs = [history_panel, history_search, history_choices, history_page_state,
                                   history_page_label, history_content, visit_choice, visit_current, visit_intro, visit_result,
@@ -7487,7 +7633,7 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 return personal_settings.entry_html(user)
             except PermissionError:
                 return ''
-        user_state.change(_personal_entry, [user_state], personal_entry, show_progress='hidden')
+        user_state.change(_personal_entry, [user_state], personal_entry, queue=False, show_progress='hidden')
 
         def _personal_work_entry(user):
             try:
@@ -7498,20 +7644,32 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
                 return gr.update(), gr.update(), gr.update()
         center.work_button.click(_personal_work_entry, [user_state], [personal_page, tabs, route_hider], show_progress='hidden')
 
+        def _personal_volunteer_entry(user):
+            try:
+                require_section(user, 'volunteer')
+                return gr.update(visible=False), gr.update(visible=True, selected='volunteer-zone'), _route_hider_js(True)
+            except PermissionError as exc:
+                gr.Warning(str(exc))
+                return gr.update(), gr.update(), gr.update()
+        center.volunteer_button.click(_personal_volunteer_entry, [user_state],
+                                      [personal_page, tabs, route_hider], show_progress='hidden')
+
+
         submit_btn.click(
             fn=_submit,
             inputs=[login_username, login_password, device_state, auth_mode,
                     register_phone, register_email, register_confirm],
-            outputs=SUBMIT_OUTPUTS
-        ).then(_refresh_popular, [user_state], popular_buttons, show_progress="hidden").then(
-            _reset_frontend_panels, outputs=frontend_panel_outputs, show_progress="hidden").then(
-            _restore_saved_preferences, [user_state], preference_outputs, show_progress='hidden')
+            outputs=SUBMIT_OUTPUTS,
+            js="(...args) => { args[2] = " + _LOGIN_DEVICE_EXPRESSION + "; return args; }"
+        ).then(_refresh_popular, [user_state, chat_history_state], popular_buttons, show_progress="hidden").then(
+            _reset_frontend_panels, outputs=frontend_panel_outputs, queue=False, show_progress="hidden").then(
+            _restore_saved_preferences, [user_state], preference_outputs, queue=False, show_progress='hidden')
         logout_btn.click(
             fn=handle_logout,
             inputs=[],
-            outputs=SESSION_OUTPUTS + [login_username, login_password]
-        ).then(_reset_frontend_panels, outputs=frontend_panel_outputs, show_progress="hidden").then(
-            _restore_saved_preferences, [user_state], preference_outputs, show_progress='hidden')
+            outputs=SESSION_OUTPUTS + [login_username, login_password],
+        ).then(_reset_frontend_panels, outputs=frontend_panel_outputs, queue=False, show_progress="hidden").then(
+            _restore_saved_preferences, [user_state], preference_outputs, queue=False, show_progress='hidden')
 
         def _open_personal_home(user):
             try:
@@ -7585,25 +7743,140 @@ def sadtalker_demo(checkpoint_path='checkpoints', config_path='src/config'):
             outputs=[change_pwd_row, tabs, pwd_old, pwd_new, pwd_confirm, pwd_msg]
         )
 
+        # Rebuild the public surfaces on every page load; Blocks itself is built
+        # only once, while the globally active service area can change later.
+        scenic_theme = gr.HTML('', elem_id='scenic-service-theme')
+
+        def _service_payload():
+            site = scenic_sites.get_site()
+            return _json.dumps({'token': scenic_sites.active_token(), 'id': site['id'], 'name': site['name'],
+                                'legacy': scenic_sites.is_legacy(),
+                                'note': site.get('sidebar_note', '智游旗山，慧解万佛。' if scenic_sites.is_legacy() else '了解' + site['name']),
+                                'welcome_title': site.get('welcome_title', '欢迎使用 传图问导游'),
+                                'welcome_text': site.get('welcome_text', '上传图片或语音提问，开启你的旅行咨询之旅')}, ensure_ascii=False)
+
+        scenic_watch = gr.Textbox(value=_service_payload(), visible=False, elem_id='scenic-service-watch')
+
+        def _load_service_surfaces(current=None, selected_spot=None, review_spot=None, selected_route='', location=''):
+            site = scenic_sites.editable_site()
+            name = _html.escape(site['name'])
+            legacy = scenic_sites.is_legacy()
+            hero = ("<h1 class='lg-title'>" + _html.escape(site['login_title']) + '</h1>' + _LG_SQUIGGLE +
+                    "<p class='lg-sub'>" + _html.escape(site['login_subtitle']) + '</p>')
+            features = _login_feats_html().replace('轻松玩转旗山万佛寺', '了解' + name)
+            tagline = _html.escape(site['login_tagline'])
+            visit_head = ("<div class='rt-kicker'>本次游览偏好</div><h2 class='rt-title'>今天想怎样游" + name +
+                          "？</h2><p class='rt-sub'>选择适合您的路线；资料未补齐时，可先查看景点介绍。</p>")
+            background = ''
+            if not legacy or site.get('content_managed') or site.get('cover'):
+                picture = site.get('cover')
+                value = ("linear-gradient(#16274866,#16274866),url('/file=assets/" + picture + "') center / cover" if picture else
+                         'linear-gradient(135deg,#40547a,#324c65)')
+                background = ('<style>#login-overlay#login-overlay{background:' + value +
+                              '!important}#app-header#app-header{background:' + value +
+                              '!important}#lg-hero .lg-title{font-size:clamp(28px,4vw,62px)!important}</style>')
+            names = [s['name'] for s in load_all_spots()]
+            current = current if current in [visit_planner.GPS_LOCATION] + names else visit_planner.GPS_LOCATION
+            selected_spot = selected_spot if selected_spot in names else (names[0] if names else None)
+            review_spot = review_spot if review_spot in names else (names[0] if names else None)
+            return (hero, features, "<div class='lg-tag-in'><span class='lg-tag-tx'>" + tagline + '</span></div>',
+                    "<span class='top-title'>" + name + ' · AI 数字导游</span>',
+                    visit_head, background,
+                    _build_scenic_map_html(),
+                    gr.update(choices=[visit_planner.GPS_LOCATION] + names, value=current),
+                    gr.update(choices=names, value=selected_spot),
+                    gr.update(choices=names, value=review_spot), _service_payload()
+                    ) + _sync_visit_surfaces(selected_route, current, location)
+
+        service_outputs = [scenic_login_hero, scenic_login_features, scenic_login_tag, scenic_header,
+                           scenic_visit_head, scenic_theme, scenic_frame, visit_current,
+                           spot_choice, spot_pick, scenic_watch] + route_sync_outputs
+        service_watch_js = """(value) => {
+            // A chained update can run while its hidden input is initializing.
+            // Empty/no-op payloads must not turn into a red frontend Error toast.
+            if (typeof value !== 'string' || !value.trim()) return [];
+            let site;
+            try { site = JSON.parse(value); } catch (error) { return []; }
+            if (!site || typeof site.id !== 'string' || typeof site.name !== 'string') return [];
+            // Only an explicit switch of the serving area invalidates area-bound
+            // sessions. Content revisions update components without navigation.
+            if (window.guideServiceId && window.guideServiceId !== site.id) {
+                window.location.reload();
+                return [];
+            }
+            window.guideServiceId = site.id;
+            document.title = site.name + ' · AI 数字导游';
+            const brand = document.querySelector('#guide-sidebar-shell .guide-sidebar-brand strong');
+            if (brand) brand.textContent = site.name;
+            const note = document.querySelector('#guide-sidebar-shell .guide-sidebar-note strong');
+            if (note) note.textContent = site.note;
+            const welcomeTitle = document.querySelector('.service-welcome-title');
+            const welcomeText = document.querySelector('.service-welcome-text');
+            if (welcomeTitle) welcomeTitle.textContent = site.welcome_title;
+            if (welcomeText) welcomeText.textContent = site.welcome_text;
+            return [];
+        }"""
+        demo.load(_load_service_surfaces, inputs=[], outputs=service_outputs, show_progress='hidden').then(
+            fn=None, inputs=[scenic_watch], outputs=[], js=service_watch_js)
+
+        def _refresh_service_surfaces(previous, current, selected_spot, review_spot, selected_route, location):
+            try:
+                payload = _json.loads(previous or '{}')
+                previous_token = payload.get('token') if isinstance(payload, dict) else None
+            except (TypeError, ValueError):
+                previous_token = None
+            if previous_token == scenic_sites.active_token():
+                return tuple(gr.update() for _ in service_outputs)
+            # No auth, navigation or developer form outputs: preserve the login,
+            # selected tab, unsaved fields and the marker editor's current view.
+            return _load_service_surfaces(current, selected_spot, review_spot, selected_route, location)
+
+        # Update on deliberate edits/navigation, never on an idle-page timer.
+        service_inputs = [scenic_watch, visit_current, spot_choice, spot_pick, route_signal, location_signal]
+        for saved_event in scenic_mutation_events:
+            saved_event.then(_refresh_service_surfaces, service_inputs, service_outputs, show_progress='hidden').then(
+                fn=None, inputs=[scenic_watch], outputs=[], js=service_watch_js)
+
+        def _service_tab_selected(evt: gr.SelectData, previous, current, selected_spot, review_spot, selected_route, location):
+            if evt.value not in ('AI 数字导游', '景区地图', '游览偏好', '游客评论区'):
+                return tuple(gr.update() for _ in service_outputs)
+            return _refresh_service_surfaces(previous, current, selected_spot, review_spot, selected_route, location)
+
+        tabs.select(_service_tab_selected, service_inputs, service_outputs, show_progress='hidden').then(
+            fn=None, inputs=[scenic_watch], outputs=[], js=service_watch_js)
+
+        def _section_timer_activity(evt: gr.SelectData):
+            return (gr.update(active=bool(evt.selected and evt.value == '景区地图')),)
+
+        tabs.select(_section_timer_activity, inputs=[], outputs=[map_ratings_timer], show_progress='hidden')
+
+    install_voice_routes(demo, voice_registry, lambda: VoiceEngine(LLM_INSTANCE))
+    from src.utils.volunteer_events import install_activity_routes
+    install_activity_routes(demo)
+    from src.utils.review_events import HUB as review_hub
+    install_activity_routes(demo, review_hub, '/guide-reviews/events')
+    from src.utils.miniprogram_api import install_miniprogram_routes
+    install_miniprogram_routes(demo, lambda: LLM_INSTANCE)
+    # One login fans out into more than ten initialization events. A queue of
+    # ten rejects valid requests, including role visibility, before they run.
+    # Configure every launcher consistently; expensive jobs retain their normal
+    # Gradio concurrency limits. Access updates bypass the work queue, while
+    # login/logout retain SSE so Gradio 4 emits their State.change events.
+    demo.queue(max_size=None)
     return demo
 
 
-if __name__ == "__main__":
+def launch_web(server_name, server_port):
     demo = sadtalker_demo()
-    demo.queue(max_size=10)
-    # 端口可用环境变量覆盖：启动数字导游.bat 里设 SADTALKER_PORT 即可，
-    # 端口被占时不用改代码。默认 7861（7860 常被别的 Gradio 应用占用）。
-    _port = int(os.environ.get('SADTALKER_PORT', '7861'))
     # 监听地址同样可用环境变量覆盖，**默认仍然是 127.0.0.1**（保持原状）。
     # 想让手机连（同一 Wi-Fi / Windows 移动热点 / USB 端口转发）就设
-    # SADTALKER_HOST=0.0.0.0 —— 仓库根目录的「手机体验（局域网）.bat」就是干这个的。
+    # 手机局域网访问时可将 SADTALKER_HOST 设为 0.0.0.0。
     # ⚠️ 打开它会让上面 allowed_paths 里那条安全论证**失效**：那条论证的前提正是
     #    「只在 localhost 监听，同机能访问这个端口的人本来就直接读得到 %TEMP%」。
     #    改成 0.0.0.0 之后，**同一网段上任何人都能**通过 /gradio_api/file=…
     #    读到 %TEMP%\gradio 里那些上传缓存（以及 assets/ 与 data/uploads/）。
     #    所以只在可信网络上开：自家路由器、或 Windows 移动热点（那样只有你的
     #    手机在这张网里）。展厅/学校这类公共 Wi-Fi 上别开。
-    _host = os.environ.get('SADTALKER_HOST', '127.0.0.1')
     # allowed_paths：三条 —— assets/（景区地图的导览图、景点照片走
     # /file=assets/… 取）、data/uploads/（游客上传图的归档副本，聊天气泡与
     # 后台日志里的缩略图都指向它）、以及 %TEMP%\gradio（gradio 自己的上传缓存：
@@ -7620,6 +7893,11 @@ if __name__ == "__main__":
     # 中文界面里很突兀。设高之后，8~32MB 这段常见的「手机原图」由服务端那道
     # 关卡接住、给人话提示；只有大到离谱的（>32MB）才落到英文 toast 上，
     # 而它的作用是别让几百 MB 的文件真被传上来、占满 %TEMP%。
-    demo.launch(server_name=_host, server_port=_port,
+    demo.launch(server_name=server_name, server_port=server_port,
                 allowed_paths=[_ASSETS_DIR, _UPLOAD_DIR, _TEMP_GRADIO_DIR],
                 max_file_size=f'{MAX_UPLOAD_BYTES * 4}b')
+
+
+if __name__ == "__main__":
+    launch_web(os.environ.get('SADTALKER_HOST', '127.0.0.1'),
+               int(os.environ.get('SADTALKER_PORT', '7861')))

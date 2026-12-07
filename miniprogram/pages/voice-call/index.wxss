@@ -1,0 +1,199 @@
+page {
+  background: #eef0fc;
+}
+.call-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  padding: 28rpx 28rpx calc(28rpx + env(safe-area-inset-bottom));
+}
+.call-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #4a456d;
+  font-size: 34rpx;
+  font-weight: 600;
+}
+.call-heading text {
+  font-size: 26rpx;
+  color: #9689b0;
+  font-weight: 400;
+}
+.call-stage {
+  position: relative;
+  flex: 1 0 420rpx;
+  background: #fff;
+  border-radius: 26rpx;
+  overflow: hidden;
+  box-shadow: 0 10rpx 30rpx #34397518;
+}
+.call-poster {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.call-name {
+  position: absolute;
+  left: 50%;
+  top: 18rpx;
+  transform: translateX(-50%);
+  padding: 5rpx 28rpx;
+  background: #0e1a248c;
+  color: #edf0ff;
+  border-radius: 24rpx;
+  font-size: 24rpx;
+  white-space: nowrap;
+}
+.call-caption {
+  position: absolute;
+  bottom: 16rpx;
+  left: 20rpx;
+  padding: 2rpx 10rpx;
+  border-radius: 20rpx;
+  background: #ffffffe6;
+  color: #575b78;
+  font-size: 20rpx;
+}
+.call-status {
+  margin: 8rpx 0 20rpx;
+  text-align: center;
+  color: #7862b7;
+  font-size: 29rpx;
+  line-height: 1.8;
+}
+.error-status {
+  color: #b36178;
+}
+.call-hint {
+  font-size: 24rpx;
+  color: #9c87a4;
+  text-align: center;
+  margin-bottom: 16rpx;
+}
+.call-transcript {
+  position: absolute;
+  left: 18rpx;
+  right: 18rpx;
+  bottom: 58rpx;
+  width: auto;
+  height: 168rpx;
+  max-height: 42%;
+  background: #ffffffed;
+  border: 1rpx solid #e1dfed;
+  border-radius: 20rpx;
+}
+.call-message {
+  padding: 18rpx 22rpx;
+  font-size: 27rpx;
+  line-height: 1.8;
+  color: #4c485c;
+}
+.call-message view {
+  font-size: 21rpx;
+  color: #a398b1;
+  margin-bottom: 4rpx;
+}
+.call-message.user {
+  background: #f2edfc;
+}
+.call-message text {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.call-hearing {
+  padding: 20rpx;
+  color: #9b8ab0;
+  font-size: 23rpx;
+}
+.call-actions {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: center;
+  gap: 30rpx;
+  margin-top: 28rpx;
+}
+.call-actions button {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8rpx;
+  margin: 0;
+  padding: 18rpx 6rpx;
+  background: #e9e3fa;
+  color: #7c68ad;
+  font-size: 23rpx;
+  border-radius: 24rpx;
+}
+.call-actions image {
+  width: 38rpx;
+  height: 38rpx;
+}
+.call-actions .hangup {
+  background: #f7dbe4;
+  color: #b75372;
+}
+.interrupt-icon {
+  font-size: 32rpx;
+  line-height: 38rpx;
+}
+.retry-call {
+  margin-top: 24rpx;
+  padding: 20rpx;
+  background: linear-gradient(110deg, #8a70e7, #536fed);
+  color: white;
+  font-size: 27rpx;
+}
+.call-setup {
+  margin: 20rpx 0 0;
+  padding: 10rpx;
+  background: transparent;
+  color: #9a82b4;
+  font-size: 24rpx;
+}
+.call-footnote {
+  margin-top: 20rpx;
+  font-size: 21rpx;
+  color: #a197b0;
+  line-height: 1.8;
+  text-align: center;
+}
+.call-sound {
+  position: absolute;
+  right: 22rpx;
+  bottom: 20rpx;
+  height: 30rpx;
+  display: flex;
+  align-items: center;
+  gap: 5rpx;
+}
+.call-sound view {
+  width: 5rpx;
+  height: 10rpx;
+  border-radius: 5rpx;
+  background: #c3b4f3;
+  animation: voice-level 0.7s ease-in-out infinite alternate;
+}
+.call-sound view:nth-child(2),
+.call-sound view:nth-child(4) {
+  height: 24rpx;
+  animation-delay: 0.2s;
+}
+.call-sound view:nth-child(3) {
+  height: 30rpx;
+  animation-delay: 0.4s;
+}
+@keyframes voice-level {
+  from {
+    transform: scaleY(0.4);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}

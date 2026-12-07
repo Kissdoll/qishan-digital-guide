@@ -79,6 +79,8 @@
   }
   #localbar.hidden { display: none; }
   #localbar input { font-size: 11px; color: #8aa3b3; max-width: 190px; }
+  html.voice-call-mode, body.voice-call-mode { background:transparent; }
+  body.voice-call-mode #nameplate, body.voice-call-mode #status, body.voice-call-mode #unlock { display:none; }
 </style>
 </head>
 <body>
@@ -166,7 +168,9 @@ const CONFIG = {
    刻意放在 CONFIG 外面：CONFIG 是渲染参数（缩放、增益、插值），这个是身份。
    注意它必须与 app_sadtalker.py 里的 _LIVE2D_CHOICE 前缀一致，游客在
    「选择形象」下拉框里看到的就是这个名字。 */
+/*__L2D_CHARACTER_START__*/
 const CHAR_NAME = '导游小灵';
+/*__L2D_CHARACTER_END__*/
 
 /* ---------------------------------------------------------------------------
    环境判定
@@ -176,6 +180,12 @@ const CHAR_NAME = '导游小灵';
 // http://127.0.0.1:7861/...；单独打开时则要相对本文件。
 // 一个开关同时兼容两种跑法。
 const IN_SRCDOC = window.location.href === 'about:srcdoc';
+const VOICE_CALL_FRAME = IN_SRCDOC && window.frameElement && window.frameElement.hasAttribute('data-voice-call');
+const PREVIEW_FRAME = IN_SRCDOC && window.frameElement && window.frameElement.hasAttribute('data-live2d-preview');
+if (VOICE_CALL_FRAME) {
+  document.documentElement.classList.add('voice-call-mode');
+  document.body.classList.add('voice-call-mode');
+}
 
 // 独立模式的基准路径是 './live2d/' 而不是 './' —— 本文件叫
 // assets/live2d.html，和 assets/live2d/ 这个**目录**是兄弟关系，不是子关系。
@@ -371,6 +381,8 @@ async function loadLibs() {
 let app = null;
 let model = null;
 let currentModelName = null;
+let mouthParameterIds = [];
+let mouthFormParameterId = null;
 
 function makeApp() {
   app = new PIXI.Application({
@@ -398,12 +410,13 @@ function layoutModel() {
   // 先把缩放归 1 再读宽度：model.width 是「当前缩放下的包围盒」，
   // 不归 1 的话每调一次 fit 就再缩一次，来回切模式人物会越缩越小。
   model.scale.set(1);
-  const fit = Math.min(w / model.width, h / model.height) * CONFIG.MODEL_SCALE;
+  // 通话采用更近的镜头，头部留在画面内，下半身可自然裁切。
+  const fit = Math.min(w / model.width, h / model.height) * (VOICE_CALL_FRAME ? 1.35 : CONFIG.MODEL_SCALE);
   model.scale.set(fit);
 
   model.anchor.set(0.5, 0.5);
   model.x = w / 2;
-  model.y = h * CONFIG.ANCHOR_Y;
+  model.y = h * (VOICE_CALL_FRAME ? 0.72 : CONFIG.ANCHOR_Y);
 }
 
 /* 舞台尺寸变化时重排。
@@ -437,6 +450,17 @@ let zeroGain = null;      // 增益 0：让图被 pull，但不出声
 let timeBuf = null;
 let mouth = 0;            // 当前张嘴幅度，逐帧插值
 let mouthForm = 0.5;
+let voiceCallRms = null;
+let voiceCallRmsAt = 0;
+// 通话直接使用播放端能量；挂断时传 null 恢复原媒体播放器驱动。
+window.guideVoiceMouth = function (value) {
+  voiceCallRms = value === null ? null : Math.max(0, Math.min(1, Number(value) || 0));
+  voiceCallRmsAt = performance.now();
+  if (!value) mouth = 0;
+};
+window.guideVoicePauseAvatar = function (paused) {
+  if (app && app.ticker) { if (paused) app.ticker.stop(); else app.ticker.start(); }
+};
 
 function ensureAudioGraph() {
   if (audioCtx) return true;
@@ -480,9 +504,13 @@ $('unlock').addEventListener('click', unlockAudio);
 document.addEventListener('pointerdown', () => { unlockAudio(); }, { once: false, passive: true });
 // 父页面里的点击同样能解锁同源 iframe；捕获阶段挂，避免被 stopPropagation 拦掉
 try {
-  if (IN_SRCDOC && window.parent !== window) {
-    window.parent.document.addEventListener('pointerdown',
-      () => { unlockAudio(); }, { capture: true, passive: true });
+  if (IN_SRCDOC && !VOICE_CALL_FRAME && !PREVIEW_FRAME && window.parent !== window) {
+    const parentDocument = window.parent.document;
+    const unlockFromParent = () => { unlockAudio(); };
+    parentDocument.addEventListener('pointerdown', unlockFromParent, { capture: true, passive: true });
+    window.addEventListener('pagehide', () => {
+      parentDocument.removeEventListener('pointerdown', unlockFromParent, true);
+    });
   }
 } catch (e) { /* 跨文档失败就只剩兜底按钮 */ }
 
@@ -515,7 +543,7 @@ function applyMouth() {
   if (!model) return;
   const core = model.internalModel.coreModel;
 
-  const r = rms();
+  const r = voiceCallRms === null ? rms() : (performance.now() - voiceCallRmsAt < 250 ? voiceCallRms : 0);
   const target = r > CONFIG.NOISE_FLOOR
     ? Math.min(r * CONFIG.MOUTH_GAIN, 1)
     : 0;
@@ -525,13 +553,13 @@ function applyMouth() {
   mouth += (target - mouth) * k;
 
   try {
-    core.setParameterValueById('ParamMouthOpenY', mouth);
-    if (CONFIG.MOUTH_FORM_JITTER > 0) {
+    for (const parameter of mouthParameterIds) core.setParameterValueById(parameter, mouth);
+    if (CONFIG.MOUTH_FORM_JITTER > 0 && mouthFormParameterId) {
       // 极慢的伪随机游走，只是为了让嘴不是一个固定形状
       mouthForm += (Math.random() - 0.5) * 0.06;
       mouthForm = Math.max(0.5 - CONFIG.MOUTH_FORM_JITTER,
                   Math.min(0.5 + CONFIG.MOUTH_FORM_JITTER, mouthForm));
-      core.setParameterValueById('ParamMouthForm', mouthForm);
+      core.setParameterValueById(mouthFormParameterId, mouthForm);
     }
   } catch (e) { /* 部分模型没有这两个参数 —— 没有就只是不动嘴，不该整页崩 */ }
 
@@ -630,6 +658,11 @@ async function getBuffer(url) {
    --------------------------------------------------------------------------- */
 
 let boundAudioEl = null;
+let releaseParentAudio = null;
+window.addEventListener('pagehide', () => {
+  if (releaseParentAudio) releaseParentAudio();
+  if (audioCtx && audioCtx.state !== 'closed') audioCtx.close().catch(() => {});
+});
 
 /* hook 父页面那个 <audio>。它是游离的（不进 DOM），只有下面这些原型方法能被同源
    iframe 摸到。挂两个，缺一不可：
@@ -647,8 +680,10 @@ function hookParentMediaPlayback() {
     // 同源 srcdoc，但真抛了的话，下面的包装全都装不上、watchParentAudio 里
     // 后续的轮询也一并停摆 —— 代价太大，不值当省这一层。
     if (!IN_SRCDOC || window.parent === window) return false;
-    const HME = window.parent.HTMLMediaElement;
+    const parentWindow = window.parent;
+    const HME = parentWindow.HTMLMediaElement;
     if (!HME || !HME.prototype) return false;
+    if (HME.prototype.__l2dLastAudio) bindParentAudio(HME.prototype.__l2dLastAudio);
     if (HME.prototype.__l2dPlayHooked) return true;   // 已经挂过，幂等
     HME.prototype.__l2dPlayHooked = true;
 
@@ -658,7 +693,13 @@ function hookParentMediaPlayback() {
       HME.prototype[name] = function (...args) {
         // 这个 try 必须包住，但**绝不能吞掉原调用**：wrapper 里抛异常会让整个页面
         // 彻底放不出声音，那比嘴不动严重得多。
-        try { bindParentAudio(this); } catch (e) { /* 交给下面的原生调用 */ }
+        try {
+          HME.prototype.__l2dLastAudio = this;
+          const frame = parentWindow.document.querySelector('.live2d-wrap iframe');
+          if (frame && typeof frame.contentWindow.bindParentAudio === 'function') {
+            frame.contentWindow.bindParentAudio(this);
+          }
+        } catch (e) { /* 交给下面的原生调用 */ }
         return orig.apply(this, args);
       };
     };
@@ -683,6 +724,7 @@ function findParentAudio() {
 
 function bindParentAudio(el) {
   if (!el || el === boundAudioEl) return;
+  if (releaseParentAudio) releaseParentAudio();
   boundAudioEl = el;
 
   // 取音频是异步的（fetch + decode）。用户可能在解码期间就按了暂停或拖了进度条，
@@ -720,12 +762,24 @@ function bindParentAudio(el) {
   el.addEventListener('pause', onStop);
   el.addEventListener('ended', onStop);
   el.addEventListener('seeked', onSeek);
+  releaseParentAudio = () => {
+    gen++;
+    el.removeEventListener('play', onPlay);
+    el.removeEventListener('pause', onStop);
+    el.removeEventListener('ended', onStop);
+    el.removeEventListener('seeked', onSeek);
+    stopSource();
+    boundAudioEl = null;
+    releaseParentAudio = null;
+  };
+  if (!el.paused) onPlay();
   // 刻意不去动 el.muted / el.volume：声音就该由这个播放器放，用户能拖进度条、
   // 能调音量。我们只在旁边挂一条增益为 0 的支路取包络，两边互不干扰。
 }
 
 // 观察整个 body 的子树 + src 属性变化：Gradio 换元素、换 src 两种都能覆盖
 function watchParentAudio() {
+  if (VOICE_CALL_FRAME || PREVIEW_FRAME) return;
   if (!IN_SRCDOC) { $('localbar').classList.remove('hidden'); return; }
 
   // 主路径：hook 父页面的 play()，从里面拿到那个游离的 <audio>
@@ -756,6 +810,7 @@ function watchParentAudio() {
     const mo = new MutationObserver(throttled);
     mo.observe(window.parent.document.body,
                { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+    window.addEventListener('pagehide', () => { mo.disconnect(); });
   } catch (e) { /* 上面那个 setInterval 仍然在兜 */ }
 }
 
@@ -792,6 +847,13 @@ async function loadModel(name) {
   app.stage.addChild(model);
 
   currentModelName = name;
+  const core = model.internalModel.coreModel;
+  const hasParameter = id => core.getParameterIndex(id) < core.getParameterCount();
+  const lipSync = model.internalModel.settings.getLipSyncParameters()
+    || ['ParamMouthOpenY', 'PARAM_MOUTH_OPEN_Y'];
+  mouthParameterIds = lipSync.filter(hasParameter);
+  mouthFormParameterId = ['ParamMouthForm', 'PARAM_MOUTH_FORM'].find(hasParameter) || null;
+  mouth = 0;
   hookMouth(model.internalModel.coreModel);
   layoutModel();
   fitStage();

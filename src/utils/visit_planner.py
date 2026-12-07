@@ -2,33 +2,31 @@
 import html
 import math
 import json
-from src.utils.recommendation import ROUTES, route_display_name
+from src.utils.recommendation import ROUTES, route_display_name, current_routes
 from src.utils.scenic_map_data import load_attractions
 
-THEMES = {
-    'ROUTE_001': ('沿建筑与文化脉络深入游览', '从入口空间进入主要殿宇，再追溯石松古寺的历史，最后在牌坊收束行程。适合愿意停下来观察建筑、阅读介绍的游客。', '逐站停留，先看建筑整体，再观察雕刻与匾额；殿内参观遵守现场提示。'),
-    'ROUTE_002': ('观察自然与建筑的亲子行程', '以池畔观察作为开场，再从匾额、龙柱和建筑细节中寻找孩子容易理解的主题，控制讲解长度，多留互动时间。', '池边看护儿童；不把喂食或放生作为必选活动。五观堂以外观与斋堂文化介绍为主，用餐可另查看素食餐厅。'),
-    'ROUTE_003': ('由全景到细节的摄影行程', '在入口记录建筑轮廓，在天王殿与大雄宝殿寻找线条和雕刻，再转向池畔环境与终点合影，形成不同尺度的照片组合。', '先拍全景、再拍细节；光线以当天现场为准。避让通道，尊重现场拍摄规定。'),
-    'ROUTE_004': ('从礼佛空间回到历史根脉', '以大雄宝殿认识当下寺院格局，再到石松古寺关注历史遗存，最后通过牌坊理解整段游览的文化主题。', '减少单纯打卡，把时间留给文物和介绍阅读；遇到关闭区域只在允许范围内参观。'),
-}
-
 def choices():
-    return [(route_display_name(r),r['id']) for r in ROUTES]
+    return [(route_display_name(r),r['id']) for r in current_routes()]
 
 def overview():
+    routes = current_routes()
+    if not routes:
+        return '## 暂无游览路线\n\n景区尚未发布游览路线。'
     return '## 选择适合你的游览方式\n\n' + '\n\n'.join(
-        f"### {r['name']}\n约 {r['hours']} 小时 · {len(r['stops'])} 站 · {r['target']}\n\n{THEMES[r['id']][1]}" for r in ROUTES)
+        f"### {html.escape(r['name'])}\n约 {r['hours']} 小时 · {len(r['stops'])} 站 · {html.escape(r['target'])}\n\n{html.escape(r['intro'])}" for r in routes)
 
 def details(route_id):
-    route=next((r for r in ROUTES if r['id']==route_id),None)
+    route=next((r for r in current_routes() if r['id']==route_id),None)
     if route is None: return overview()
     spots={s['name']:s for s in load_attractions()}
-    title,intro,advice=THEMES[route_id]
-    lines=[f"## {route['name']}", f"**{title}**", f"约 {route['hours']} 小时（含停留） · {len(route['stops'])} 站 · 适合：{route['target']}",intro,
-           '**游览顺序**：'+' → '.join(s['spot'] for s in route['stops']), '**节奏建议**：'+advice]
+    title,intro,advice=(html.escape(route[k]) for k in ('headline','intro','advice'))
+    lines=[f"## {html.escape(route['name'])}", f"**{title}**", f"约 {route['hours']} 小时（含停留） · {len(route['stops'])} 站 · 适合：{html.escape(route['target'])}",intro,
+           '**游览顺序**：'+' → '.join(html.escape(s['spot']) for s in route['stops']), '**节奏建议**：'+advice]
     for i,stop in enumerate(route['stops'],1):
         spot=spots.get(stop['spot'],{})
-        lines.extend([f"### {i}. {stop['spot']}",html.escape(spot.get('desc') or stop['tip'])])
+        lines.extend([f"### {i}. {html.escape(stop.get('as') or stop['spot'])}",
+                      '**本路线讲解要点**：'+html.escape(stop['tip']),
+                      html.escape(spot.get('desc') or '')])
     return '\n\n'.join(lines)
 
 def distance(a,b):
@@ -53,7 +51,9 @@ def location_status(raw):
     location=parse_location(raw)
     if location:
         lat,lon,accuracy=location
-        spots=load_attractions()
+        spots=[s for s in load_attractions() if s.get('geo')]
+        if not spots:
+            return '已取得当前位置。当前景区尚未录入景点经纬度，暂不提供距离和最近站点。'
         nearest=min(spots,key=lambda s:distance((lat,lon),s['geo']))
         metres=round(distance((lat,lon),nearest['geo']))
         return f'📍 已获取实际位置：{lat:.5f}, {lon:.5f}（精度约 {round(accuracy)} 米）。距{nearest["name"]}直线约 {metres} 米。可保留实时位置，或手动选择下方景点作为起点。'
@@ -63,16 +63,18 @@ def location_status(raw):
         error=''
     return html.escape(error) if error else '打开本页时会申请定位授权；也可点击「刷新我的位置」。未授权时可手动选择景点。'
 
-def plan(route_id,current,location_raw=None):
-    route=next((r for r in ROUTES if r['id']==route_id),None)
+def plan_data(route_id, current, location_raw=None):
+    route=next((r for r in current_routes() if r['id']==route_id),None)
     spots={s['name']:s for s in load_attractions()}
-    if not route: return '请选择上方的一条路线。'
+    if not route: return dict(status='missing', message='请选择上方的一条路线。')
     gps=parse_location(location_raw) if current==GPS_LOCATION else None
-    if current==GPS_LOCATION and gps is None: return '尚未取得实际位置，请允许浏览器定位、点击「刷新我的位置」，或手动选择景点作为起点。'
-    if not gps and current not in spots: return '请选择自己当前所在的景点，生成下一站建议。'
-    origin=gps[:2] if gps else spots[current]['geo']
+    if current==GPS_LOCATION and gps is None: return dict(status='missing', message='尚未取得实际位置，请定位或手动选择景点作为起点。')
+    if not gps and current not in spots: return dict(status='missing', message='请选择自己当前所在的景点，生成下一站建议。')
+    origin=gps[:2] if gps else spots[current].get('geo')
     names=[s['spot'] for s in route['stops'] if s['spot'] in spots]
-    if not names: return '这条路线暂时没有可规划的景点。'
+    if not names: return dict(status='missing', message='这条路线暂时没有可规划的景点。')
+    if origin is None or any(not spots[name].get('geo') for name in names):
+        return dict(status='sequence', stops=names, message='景点经纬度暂未完整录入，当前仅展示既定顺序。')
     if gps:
         index=min(range(len(names)),key=lambda i:distance(origin,spots[names[i]]['geo']))
         remaining=names[index:]
@@ -88,11 +90,25 @@ def plan(route_id,current,location_raw=None):
         remaining=names[index:]
         reason='当前位置不在这条路线中，先接入直线距离最近的路线站点，再沿既定顺序继续。前序站点本次暂不安排。'
     if not remaining:
-        return f'## 你已到达路线最后一站：{html.escape(current)}\n\n本条路线没有下一站。可以选择另一条路线，或在景区地图查看山门返程方向。'
+        return dict(status='complete', current=current, message='本条路线没有下一站。可以选择另一条路线，或在景区地图查看山门返程方向。')
     target=remaining[0]
     metres=round(distance(origin,spots[target]['geo']))
+    return dict(status='ready', current=current, next=target, metres=metres, stops=remaining,
+                description=spots[target].get('desc') or '', message=reason)
+
+
+def plan(route_id, current, location_raw=None):
+    result = plan_data(route_id, current, location_raw)
+    status = result['status']
+    if status == 'missing':
+        return result['message']
+    if status == 'sequence':
+        return '## 游览顺序\n\n' + ' → '.join(map(html.escape, result['stops'])) + '\n\n' + result['message']
+    if status == 'complete':
+        return f"## 你已到达路线最后一站：{html.escape(current)}\n\n{result['message']}"
+    target = result['next']
     link=f'<a href="#spot-focus={html.escape(target,quote=True)}" data-spot="{html.escape(target,quote=True)}">在景区地图查看下一站：{html.escape(target)}</a>'
-    return '\n\n'.join([f'## 下一站：{target}',f'**当前位置**：{current}',reason,
-        '**建议顺序**：'+' → '.join([current]+remaining),f'当前位置与下一站的直线距离约 **{metres} 米**。',
-        '**下一站看什么**：'+html.escape(spots[target].get('desc','')),link,
+    return '\n\n'.join([f'## 下一站：{html.escape(target)}',f'**当前位置**：{html.escape(current)}',result['message'],
+        '**建议顺序**：'+' → '.join(map(html.escape, [current]+result['stops'])),f"当前位置与下一站的直线距离约 **{result['metres']} 米**。",
+        '**下一站看什么**：'+html.escape(result['description']),link,
         '到达后更新「当前位置」，即可继续查看下一站。路线按景点顺序规划；直线距离不是实际步行里程，现场道路、开放区域和指示牌优先。'])

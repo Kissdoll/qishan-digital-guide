@@ -1,0 +1,43 @@
+/* 时间维度选择器：只作用于该组件，弹层挂到 body 避免图表容器裁切。 */
+#heat-time-dimension { overflow:visible!important; }
+#heat-time-selection { display:none!important; }
+.time-dimension-signal { display:none!important; }
+/* 信号框藏了还不够：Gradio 4.44 会给 Row/Column 里的**每个**子组件包一层
+   div.form（自带背景、边框、阴影和 flex:1），里面空了照样画出一块深色方块，
+   还平白占掉一列宽度 —— 「对话记录」里那个「查询日志」左边的深色区域就是它。
+   只命中「直接装着信号框」的那层，不碰真正的时间控件。 */
+.form:has(> .time-dimension-signal) { display:none!important; }
+.time-dimension { display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding:8px 0; color:#273346; font-size:14px; }
+.time-dimension .td-label { font-weight:600; }
+.td-trigger { display:flex; align-items:center; gap:24px; border:1px solid #d9dee7; border-radius:8px; padding:10px 14px; background:white; color:#273346; cursor:pointer; font:inherit; }
+.td-trigger:hover,.td-trigger[aria-expanded="true"] { border-color:#6578ed; }
+.td-caption { color:#7d8594; font-size:12px; }
+.td-panel { position:fixed; z-index:9500; display:flex; width:740px; max-width:calc(100vw - 24px); background:#fff; color:#273346; border:1px solid #e5e8ef; border-radius:12px; box-shadow:0 12px 40px #18274924; font:13px "Microsoft YaHei",system-ui,sans-serif; overflow:auto; max-height:calc(100vh - 24px); }
+.td-panel button { font:inherit; cursor:pointer; color:inherit; }
+.td-presets { display:flex; flex-direction:column; gap:4px; width:110px; flex-shrink:0; padding:14px 10px; border-right:1px solid #edf0f5; }
+.td-presets button { border:0; border-radius:6px; background:transparent; text-align:left; padding:10px 14px; white-space:nowrap; }
+.td-presets button:hover,.td-presets button.active { color:#435ee3; background:#eef1ff; }
+.td-calendars { padding:14px; flex:1; min-width:0; }
+.td-calendar-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
+.td-calendar-head button { width:28px; height:28px; border:1px solid #e5e8ef; border-radius:6px; background:#fff; }
+.td-hint { font-size:12px; color:#7c8595; }
+.td-months { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+.td-month-title { font-weight:600; text-align:center; margin:0 0 12px; }
+.td-days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:2px 0; text-align:center; }
+.td-weekday { color:#9299a6; font-size:12px; padding:5px 0; }
+.td-day { border:0; border-radius:5px; background:transparent; height:31px; min-width:0; padding:0; }
+.td-day:hover:not(:disabled) { background:#e8edff; }
+.td-day.in-range { background:#edf1ff; border-radius:0; }
+.td-day.endpoint { background:#526ee8!important; color:white!important; border-radius:5px; }
+.td-day:disabled { color:#cbd0d9; cursor:not-allowed; }
+.td-day.latest { box-shadow:inset 0 0 0 1px #8093ed; }
+.td-panel button:focus-visible { outline:2px solid #526ee8; outline-offset:1px; }
+.td-footer { margin-top:12px; border-top:1px solid #edf0f5; padding-top:10px; color:#7c8595; font-size:12px; }
+@media(max-width:640px) {
+ .td-panel { flex-direction:column; }
+ .td-presets { width:auto; flex-direction:row; flex-wrap:wrap; border-right:0; border-bottom:1px solid #edf0f5; padding:8px; }
+ .td-presets button { padding:8px 10px; }
+ .td-months { gap:10px; }
+ .td-calendars { padding:10px; }
+ .td-day { height:29px; }
+}

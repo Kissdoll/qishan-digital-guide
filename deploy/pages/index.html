@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="在浏览器预览旗山万佛寺数字导游，查询景点资料、查看导览地图和游览路线。">
+  <title>旗山万佛寺 · AI 数字导游</title>
+  <link rel="stylesheet" href="guide.css">
+  <script src="guide.js" defer></script>
+</head>
+<body>
+<header class="site-header">
+  <a class="brand" href="#guide"><img src="images/temple.png" alt="">旗山万佛寺 · 数字导游</a>
+  <nav aria-label="导游导航">
+    <a href="#guide">导游预览</a>
+    <a href="#map">景区地图</a>
+    <a href="#routes">游览路线</a>
+    <a href="#reviews">游客评论</a>
+  </nav>
+  <a class="source" href="https://github.com/Kissdoll/qishan-digital-guide">项目源码 ↗</a>
+</header>
+<main>
+  <section id="guide" aria-labelledby="guide-title">
+    <div class="welcome">
+      <div>
+        <p class="label">福建 · 福州闽侯</p>
+        <h1 id="guide-title">旗山万佛寺</h1>
+        <p>从山门出发，查看景点介绍、导览地图和游览路线。</p>
+        <a class="action" href="#map">打开景区地图</a>
+      </div>
+      <img src="images/welcome.jpg" alt="旗山万佛寺山门">
+    </div>
+    <div class="panel guide">
+      <div>
+        <h2>景点问答</h2>
+        <p class="secondary">网页预览使用公开的景点资料。实时 AI、语音、登录和评论发布需要本地后台。</p>
+      </div>
+      <form id="guide-form">
+        <label for="question">输入景点名称或问题</label>
+        <div class="field">
+          <input id="question" name="question" placeholder="例如，介绍一下山门" maxlength="120" required>
+          <button class="action" type="submit">查询</button>
+        </div>
+      </form>
+      <div id="suggestions" class="suggestions" aria-label="推荐景点"></div>
+      <div id="answer" class="answer" aria-live="polite" hidden></div>
+    </div>
+  </section>
+  <section id="map" aria-labelledby="map-title">
+    <h2 id="map-title">景区地图</h2>
+    <iframe src="assets/scenic_map.html" title="旗山万佛寺景区导览地图" loading="lazy"></iframe>
+  </section>
+  <section id="routes" aria-labelledby="routes-title">
+    <h2 id="routes-title">游览路线</h2>
+    <div id="route-list" class="grid"></div>
+  </section>
+  <section id="reviews" aria-labelledby="reviews-title">
+    <h2 id="reviews-title">游客评论</h2>
+    <p class="secondary">以下为项目附带的演示评价。</p>
+    <div id="review-list" class="grid"></div>
+  </section>
+  <p id="status" role="status" class="secondary"></p>
+</main>
+<footer><a href="https://github.com/Kissdoll/qishan-digital-guide#readme">查看完整项目与本地启动方式</a></footer>
+</body>
+</html>

@@ -1,0 +1,54 @@
+.menu button {
+  padding: 26rpx 0;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border-bottom: 1rpx solid #f0eafa;
+  border-radius: 0;
+  font-size: 29rpx;
+  color: #5e5075;
+}
+.profile-hero {
+  background: #25285e;
+  position: relative;
+  overflow: hidden;
+  color: #e0e6ff;
+  border: none;
+  box-shadow: 0 12rpx 32rpx #34397520;
+  min-height: 320rpx;
+  padding: 36rpx 30rpx;
+}
+.profile-art {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+.profile-hero view,
+.profile-hero button {
+  position: relative;
+  z-index: 1;
+}
+.profile-hero .muted {
+  color: #c7cdec;
+}
+.profile-hero .profile-shade {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: linear-gradient(90deg, #171c4f99, #25285e22);
+  z-index: 0;
+}
+.profile-hero .section-title {
+  color: #fff;
+  font-size: 38rpx;
+  text-shadow: 0 2rpx 8rpx #171c4f88;
+}
+.profile-subtitle {
+  font-size: 23rpx;
+  color: #c7cdec;
+  margin-top: 10rpx;
+}

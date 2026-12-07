@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    html, body, #stage { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+    body { background: radial-gradient(ellipse at center, #453e82 0%, #25285e 72%); }
+    #stage > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+    #stage img { object-fit: cover; }
+    #stage img.poster { object-fit: contain; }
+    #hint { position: absolute; bottom: 9px; right: 12px; color: #e0e5ff; font: 12px sans-serif; }
+  </style>
+</head>
+<body>
+<div id="stage"></div><div id="hint"></div>
+<script src="live2d/pixi.min.js"></script>
+<script src="live2d/live2dcubismcore.min.js"></script>
+<script src="live2d/pixi-live2d-display.min.js"></script>
+<script>
+let model, app, level = 0;
+window.mouth = value => { level = value; };
+
+window.render = async data => {
+  const name = data.avatar || '';
+  const file = name === '千岁（Live2D 实时）' ? 'Chitose' : name === '导游小灵（Live2D 实时）' ? 'Hiyori' : null;
+  const stage = document.getElementById('stage');
+  const poster = document.createElement('img');
+  if (!file) {
+    poster.src = '/avatar?name=' + encodeURIComponent(name);
+    poster.onerror = () => {
+      poster.onerror = null;
+      poster.src = name.includes('小翌') ? 'guide/xiaoyi.jpg' : 'guide/xiaoai.jpg';
+    };
+    stage.appendChild(poster);
+    return;
+  }
+
+  poster.src = file === 'Chitose' ? 'guide/chitose-call.png' : 'guide/xiaoling.jpg';
+  if (file === 'Chitose') poster.className = 'poster';
+  stage.appendChild(poster);
+  try {
+    app = new PIXI.Application({
+      resizeTo: window, backgroundAlpha: 0, antialias: true,
+      resolution: Math.min(devicePixelRatio || 1, 2), autoDensity: true,
+    });
+    model = await PIXI.live2d.Live2DModel.from('live2d/models/' + file + '/' + file + '.model3.json', {autoInteract: true});
+    app.stage.addChild(model);
+    model.scale.set(Math.min(innerWidth / model.width, innerHeight / model.height) * .96);
+    model.anchor.set(.5, .5);
+    model.position.set(innerWidth / 2, innerHeight * .52);
+    const core = model.internalModel.coreModel;
+    const motions = model.internalModel.motionManager;
+    const update = motions.update.bind(motions);
+    motions.update = (...args) => {
+      const updated = update(...args);
+      core.setParameterValueById('ParamMouthOpenY', level);
+      return updated;
+    };
+    stage.replaceChildren(app.view);
+  } catch (error) {
+    if (app) app.destroy(true);
+    document.getElementById('hint').textContent = '静态预览';
+  }
+};
+</script>
+</body>
+</html>

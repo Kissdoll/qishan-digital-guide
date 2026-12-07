@@ -5,6 +5,7 @@
 import os
 import uuid
 import shutil
+from src.utils import live2d_avatars
 
 # 必须 abspath。原来这里是带 '..' 的相对形态（'.../src/utils/../../avatars'），
 # 能跑，但这些路径会被原样塞进 Gradio 组件的 value，而 Gradio 的
@@ -45,6 +46,8 @@ def add_avatar(name: str, file_path: str) -> bool:
     if ext not in ('.png', '.jpg', '.jpeg'):
         return False
     safe_name = name.strip().replace('/', '_').replace('\\', '_')[:30]
+    if live2d_avatars.is_live2d(safe_name):
+        return False
     if not safe_name:
         safe_name = uuid.uuid4().hex[:8]
     dest = os.path.join(AVATAR_DIR, safe_name + ext)
@@ -82,6 +85,8 @@ def rename_avatar(old_name: str, new_name: str) -> bool:
         base, ext = os.path.splitext(f)
         if base == old_name:
             safe_new = new_name.strip().replace('/', '_').replace('\\', '_')[:30]
+            if live2d_avatars.is_live2d(safe_new):
+                return False
             old_p = os.path.join(AVATAR_DIR, f)
             new_p = os.path.join(AVATAR_DIR, safe_new + ext)
             os.rename(old_p, new_p)

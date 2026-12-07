@@ -1,0 +1,7 @@
+.banner {
+  background: #eaedfc;
+  color: #66739b;
+  font-size: 22rpx;
+  padding: 12rpx 22rpx;
+  text-align: center;
+}

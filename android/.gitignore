@@ -1,0 +1,8 @@
+.gradle/
+.idea/
+local.properties
+**/build/
+*.iml
+
+# Obtain sample model data from the official Live2D distribution.
+/app/src/main/assets/live2d/models/

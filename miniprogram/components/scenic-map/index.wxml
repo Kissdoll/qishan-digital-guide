@@ -1,0 +1,291 @@
+<view class="map-shell {{full ? 'fullscreen' : ''}}">
+  <view class="map-heading">
+    <view class="map-title">{{site.name || '景区导览'}}</view>
+    <view class="map-subtitle">
+      {{spots.length}}处景点 · 点击标点查看图文介绍
+    </view>
+  </view>
+  <view class="tools">
+    <button
+      class="{{mode === 'geo' ? 'active' : ''}}"
+      data-mode="geo"
+      bindtap="change"
+    >
+      真实地图
+    </button>
+    <button
+      class="{{mode === 'guide' ? 'active' : ''}}"
+      data-mode="guide"
+      bindtap="change"
+    >
+      景区导览图
+    </button>
+  </view>
+  <view wx:if="{{error}}" class="error">{{error}}</view>
+  <view wx:if="{{notice}}" class="notice">{{notice}}</view>
+  <view wx:if="{{loading}}" class="notice">正在加载景区资料…</view>
+  <view class="canvas">
+    <map
+      wx:if="{{mode === 'geo' && center}}"
+      id="native-map"
+      class="native-map"
+      latitude="{{center.latitude}}"
+      longitude="{{center.longitude}}"
+      scale="16"
+      markers="{{markers}}"
+      circles="{{flowCircles}}"
+      show-location="{{showLocation}}"
+      bindmarkertap="marker"
+      bindlabeltap="marker"
+      bindcallouttap="marker"
+      binderror="mapError"
+      show-compass
+      show-scale
+    />
+    <movable-area
+      wx:elif="{{mode === 'guide' && guideImage}}"
+      class="guide-area"
+    >
+      <movable-view
+        direction="all"
+        scale
+        scale-min="1"
+        scale-max="4"
+        scale-value="{{guideScale}}"
+        x="{{guideX}}"
+        y="{{guideY}}"
+        bindscale="scaled"
+        style="width:{{guideWidth}}px;height:{{guideHeight}}px"
+      >
+        <image
+          class="guide-image"
+          src="{{guideImage}}"
+          binderror="imageError"
+          style="width:{{guideWidth}}px;height:{{guideHeight}}px"
+        />
+        <view
+          wx:for="{{guideSpots}}"
+          wx:key="id"
+          data-id="{{item.id}}"
+          bindtap="spot"
+          class="guide-pin {{selected.id === item.id ? 'chosen' : ''}}"
+          style="left:{{item.left}}%;top:{{item.top}}%;box-shadow:0 0 0 {{item.flowHalo || 0}}rpx {{item.flowGlow || 'transparent'}}"
+        >
+          <view>{{index+1}}</view>
+          <text>{{item.name}}</text>
+        </view>
+      </movable-view>
+    </movable-area>
+    <view wx:else class="no-map">
+      {{mode === 'geo' ? '景区尚未录入地图坐标，请查看下方景点介绍。' :
+      '景区尚未上传导览图。'}}
+      <view>地图坐标和导览图由景区管理中心维护。</view>
+    </view>
+    <cover-view
+      class="map-control map-control-reset"
+      bindtap="reset"
+      aria-role="button"
+      aria-label="回到景区"
+    >
+      <cover-image class="map-control-icon" src="/assets/map-reset.png" />
+    </cover-view>
+    <cover-view
+      class="map-control map-control-fullscreen"
+      bindtap="fullscreen"
+      aria-role="button"
+      aria-label="{{full ? '退出全屏' : '全屏显示地图'}}"
+    >
+      <cover-image
+        class="map-control-icon"
+        src="{{full ? '/assets/map-exit-fullscreen.png' : '/assets/map-fullscreen.png'}}"
+      />
+    </cover-view>
+    <cover-view
+      class="map-control map-control-locate"
+      bindtap="locate"
+      aria-role="button"
+      aria-label="定位到我的位置"
+    >
+      <cover-image class="map-control-icon" src="/assets/map-locate.png" />
+    </cover-view>
+  </view>
+  <view wx:if="{{mode === 'guide' && guideImage}}" class="map-footer">
+    <text>拖动导览图 · 双指缩放</text>
+    <view class="zoom-tools">
+      <button data-step="-0.5" bindtap="zoom" disabled="{{guideScale <= 1}}">
+        −
+      </button>
+      <button data-step="0.5" bindtap="zoom" disabled="{{guideScale >= 4}}">
+        ＋
+      </button>
+    </view>
+  </view>
+  <button wx:if="{{error}}" class="retry" bindtap="retry">重新加载资料</button>
+  <view wx:if="{{flowModel && !full}}" class="flow-panel">
+    <view class="flow-heading">
+      <text>承载压力推演</text>
+      <text class="flow-clock">{{flowClock}}</text>
+    </view>
+    <view class="flow-note">模拟推演 · 非真实客流</view>
+    <slider
+      min="{{flowModel.open * 60}}"
+      max="{{flowModel.close * 60}}"
+      step="1"
+      value="{{flowMinute}}"
+      bindchanging="flowChange"
+      bindchange="flowChange"
+      activeColor="#8470cd"
+      backgroundColor="#e9e4f7"
+      block-color="#8470cd"
+      block-size="20"
+      aria-label="推演时间"
+    />
+    <view class="flow-legend">
+      <text class="level-0">● 舒适</text>
+      <text class="level-1">● 较挤</text>
+      <text class="level-2">● 拥挤</text>
+      <button bindtap="flowNow">现在</button>
+    </view>
+    <view class="flow-tip">{{flowTip}}</view>
+    <scroll-view scroll-y class="flow-list">
+      <view
+        wx:for="{{flowRows}}"
+        wx:key="id"
+        data-id="{{item.id}}"
+        bindtap="spot"
+        class="flow-row"
+      >
+        <text>{{item.name}}</text>
+        <text style="color:{{item.color}}">
+          {{item.percent}}% · {{item.label}}
+        </text>
+      </view>
+    </scroll-view>
+    <button
+      class="flow-source-toggle"
+      bindtap="toggleFlowSource"
+      aria-expanded="{{showFlowSource}}"
+    >
+      参数说明 {{showFlowSource ? '▴' : '▾'}}
+    </button>
+    <view wx:if="{{showFlowSource}}" class="flow-source">
+      {{flowModel.source_text}}
+    </view>
+  </view>
+  <view wx:if="{{!full && (visitRecords || visitError)}}" class="visits-panel">
+    <view class="flow-heading">
+      <text>演示客流记录</text>
+      <button bindtap="toggleVisits">{{showVisits ? '收起' : '查看'}}</button>
+    </view>
+    <view class="flow-note">
+      {{visitDates.length}}天 · {{visitRecords}}条合成记录，非真实到访
+    </view>
+    <view wx:if="{{visitError}}" class="notice">{{visitError}}</view>
+    <view wx:if="{{showVisits && visitDates.length}}">
+      <view class="visit-pickers">
+        <picker
+          range="{{visitDates}}"
+          value="{{visitDateIndex}}"
+          data-field="visitDateIndex"
+          bindchange="pickVisit"
+        >
+          <view>{{visitDates[visitDateIndex]}} ▾</view>
+        </picker>
+        <picker
+          range="{{visitHours}}"
+          value="{{visitHourIndex}}"
+          data-field="visitHourIndex"
+          bindchange="pickVisit"
+        >
+          <view>{{visitHours[visitHourIndex]}} ▾</view>
+        </picker>
+      </view>
+      <view class="flow-tip">所选时段合成到访数：{{visitTotal}}</view>
+      <scroll-view scroll-y class="flow-list">
+        <view wx:for="{{visitRows}}" wx:key="name" class="flow-row">
+          <text>{{item.name}}</text>
+          <text>{{item.visits}}</text>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
+  <view wx:if="{{selected}}" class="detail-shade" bindtap="closeDetail" />
+  <view wx:if="{{selected}}" class="selected">
+    <button class="close-detail" bindtap="closeDetail">收起 ×</button>
+    <view class="name">{{selected.name}}</view>
+    <view
+      wx:if="{{selected.flowPercent != null}}"
+      class="selected-pressure"
+      style="color:{{selected.flowColor}}"
+    >
+      {{flowClock}} 模拟压力 {{selected.flowPercent}}%（非真实客流）
+    </view>
+    <star-rating
+      wx:if="{{selected.rating}}"
+      value="{{selected.rating.avg}}"
+      readonly
+    />
+    <image
+      wx:if="{{selected.images.length}}"
+      class="spot-photo"
+      src="{{selected.images[0]}}"
+      mode="aspectFill"
+      bindtap="preview"
+    />
+    <view class="description">{{selected.desc}}</view>
+    <view class="actions">
+      <button wx:if="{{selected.images.length}}" bindtap="preview">
+        查看图片
+      </button>
+      <button bindtap="review">景点评价</button>
+      <button bindtap="route">游览路线</button>
+      <button bindtap="ask">问问AI</button>
+    </view>
+  </view>
+  <view wx:if="{{!full}}" class="spot-browser">
+    <view class="browse-title">
+      景点图鉴
+      <text>{{spots.length}}处</text>
+    </view>
+    <input
+      class="search"
+      value="{{query}}"
+      bindinput="search"
+      placeholder="搜索景点名称或介绍"
+    />
+    <button
+      class="atlas-toggle"
+      bindtap="toggleSpotAtlas"
+      aria-expanded="{{showSpotAtlas}}"
+    >
+      {{showSpotAtlas ? '收起' : '展开'}}
+    </button>
+    <view wx:if="{{showSpotAtlas}}" class="spot-grid">
+      <view
+        wx:for="{{filteredSpots}}"
+        wx:key="id"
+        class="spot-card {{selected.id === item.id ? 'active-card' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="spot"
+      >
+        <image
+          wx:if="{{item.images.length}}"
+          src="{{item.images[0]}}"
+          mode="aspectFill"
+        />
+        <view wx:else class="photo-placeholder">景</view>
+        <view class="spot-card-name">{{item.name}}</view>
+        <view
+          wx:if="{{item.flowPercent != null}}"
+          class="spot-pressure"
+          style="color:{{item.flowColor}}"
+        >
+          模拟压力 {{item.flowPercent}}%
+        </view>
+      </view>
+    </view>
+    <view wx:if="{{showSpotAtlas && !filteredSpots.length}}" class="notice">
+      没有找到对应景点，请换个关键词。
+    </view>
+  </view>
+</view>

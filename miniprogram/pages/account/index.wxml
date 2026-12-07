@@ -1,0 +1,58 @@
+<demo-banner />
+<view class="page">
+  <view class="title">账号设置</view>
+  <view class="card">
+    <view class="section-title">修改昵称</view>
+    <input
+      class="field spaced"
+      value="{{nickname}}"
+      data-field="nickname"
+      bindinput="input"
+      maxlength="20"
+    />
+    <button class="primary full spaced" bindtap="saveNickname">保存昵称</button>
+  </view>
+  <view class="card">
+    <view class="section-title">{{passwordLoginEnabled ? '修改密码' : '设置登录密码'}}</view>
+    <view wx:if="{{!passwordLoginEnabled}}" class="muted small spaced">当前通过微信登录。首次设置无需旧密码，设置后可使用账号“{{username}}”与新密码登录。</view>
+    <view wx:if="{{passwordLoginEnabled}}" class="label">当前密码</view>
+    <input
+      wx:if="{{passwordLoginEnabled}}"
+      class="field"
+      password
+      value="{{oldPassword}}"
+      data-field="oldPassword"
+      bindinput="input"
+    />
+    <view class="label">新密码</view>
+    <input
+      class="field"
+      password
+      value="{{newPassword}}"
+      data-field="newPassword"
+      bindinput="input"
+      maxlength="200"
+    />
+    <view class="label">确认新密码</view>
+    <input
+      class="field"
+      password
+      value="{{confirmPassword}}"
+      data-field="confirmPassword"
+      bindinput="input"
+      maxlength="200"
+    />
+    <view wx:if="{{error}}" class="error">{{error}}</view>
+    <button
+      class="primary full spaced"
+      bindtap="changePassword"
+      loading="{{busy}}"
+      disabled="{{busy}}"
+    >
+      保存新密码
+    </button>
+    <view class="muted small spaced">
+      与网页账号共用密码，修改后需要重新登录小程序。
+    </view>
+  </view>
+</view>

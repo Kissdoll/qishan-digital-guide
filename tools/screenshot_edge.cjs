@@ -82,6 +82,10 @@ async function main() {
   });
 
   await send('Page.enable');
+  // Optional exact viewport for mobile layout checks; preserve legacy captures.
+  if (process.argv.includes('--viewport')) {
+    await send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:1, mobile:true});
+  }
   const errors = [];
   ws.addEventListener('message', ev => {
     const msg = JSON.parse(ev.data);

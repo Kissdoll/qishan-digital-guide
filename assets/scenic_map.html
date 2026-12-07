@@ -53,6 +53,12 @@
   .item.pending .dot { background: #b6bfb3; }
   .item.pending { color: #93a08e; }
   .item .meta { font-size: 11px; color: #9aa695; margin-top: 1px; }
+  /* 新增评分，与右侧承载压力 .fl 分开；窄屏可在名称旁自然换行。 */
+  .item .spot-title { min-width: 0; }
+  .item .rating { display: inline-block; font-size: 11px; color: #9b6715; margin-left: 5px; white-space: nowrap; }
+  .item .rating.unrated { color: #7d8a78; font-size: 10px; }
+  .item .rank { flex: 0 0 23px; height: 23px; border-radius: 50%; background: #626cdb; color: #fff;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; }
   .item .cal { margin-left: auto; font-size: 10px; color: #2f7d4f; }
 
   /* ---------- 路线高亮 ----------
@@ -440,6 +446,9 @@
     box-shadow: 0 3px 14px #34397524;
   }
   #mapModes button { min-height: 42px; }
+  html.map-fullscreen #side, html.map-fullscreen #flowCard {display:none!important;}
+  html.map-fullscreen #mapwrap {flex:1 1 auto!important;width:100%!important;height:100%!important;min-height:0!important;}
+  html.map-fullscreen #mapModes {top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));}
   #flowSources { display: none; }
   button:focus-visible, .item:focus-visible, .card:focus-visible { outline: 2px solid #786ddb; outline-offset: 2px; }
   @media (max-width: 640px) {
@@ -553,9 +562,10 @@
   </button>
 
   <div id="map"></div>
-  <div class="seg" id="mapModes" role="group" aria-label="地图类型">
+  <div class="seg" id="mapModes" role="group" aria-label="地图工具">
     <button id="btnGeo" class="on" aria-pressed="true">真实地图</button>
     <button id="btnGuide" aria-pressed="false">景区导览图</button>
+    <button id="btnFullscreen" type="button" aria-label="全屏显示地图" aria-pressed="false" title="全屏显示地图">⛶ 全屏</button>
 
   </div>
   <div id="banner">
@@ -1097,7 +1107,8 @@ function latLngOf(a) {
 function pinIcon(a, dim) {
   return L.divIcon({
     className: '',
-    html: '<div class="pin' + (dim ? ' pending' : '') + '" id="pin-' + a.num + '"><span>' + a.num + '</span></div>',
+    // a.num 继续作稳定标识，显示编号单独按当前评分排名计算。
+    html: '<div class="pin' + (dim ? ' pending' : '') + '" id="pin-' + a.num + '"><span>' + spotRank(a.name) + '</span></div>',
     iconSize: [27, 27], iconAnchor: [13, 27], popupAnchor: [0, -26]
   });
 }
@@ -1108,10 +1119,10 @@ function imgSrc(a) { return a.img ? ASSET_BASE + a.img : null; }
 
 // 弹窗内容。照片在 popup 打开时才插进 DOM，所以 30 张图不会在页面加载时一起拉。
 function popupHtml(a) {
-  const src = imgSrc(a);
-  const pic = src
-    ? '<img class="popimg" src="' + src + '" alt="' + a.name + '" onerror="this.style.display=\'none\'">'
-    : '<div class="nopic">暂无照片</div>';
+  const images = a.images || (a.img ? [a.img] : []);
+  const pic = images.length ? '<div style="display:flex;overflow-x:auto;gap:6px">' + images.map(image =>
+    '<img class="popimg" style="flex:none;object-fit:contain" src="' + ASSET_BASE + image + '" alt="' + a.name +
+    '" onerror="this.style.display=\'none\'">').join('') + '</div>' : '<div class="nopic">暂无照片</div>';
   return '<b>' + a.name + '</b>' + pic + '<p>' + a.desc + '</p>';
 }
 
@@ -1341,8 +1352,102 @@ function toggleDrawer() {
   }
 }
 
+/* ---------- 地图列表：游客平均评分与动态排序（不修改地图数据顺序） ---------- */
+let SPOT_RATINGS = {};
+
+function spotRating(name) {
+  const r = SPOT_RATINGS[name];
+  return r && Number.isFinite(r.avg) && r.avg >= 1 && r.avg <= 5 && r.count > 0 ? r : null;
+}
+
+function sortedListAttractions() {
+  return ATTRACTIONS.map((a, index) => ({a, index})).sort((x, y) => {
+    const a = spotRating(x.a.name), b = spotRating(y.a.name);
+    if (!!a !== !!b) return a ? -1 : 1;
+    return (a && b ? b.avg - a.avg : 0) || x.index - y.index;
+  }).map(x => x.a);
+}
+
+function ratingLabel(name) {
+  const r = spotRating(name);
+  return r ? '★' + r.avg.toFixed(1) : '暂无评分';
+}
+
+function spotRank(name) {
+  return sortedListAttractions().findIndex(a => a.name === name) + 1;
+}
+
+function syncRankLabels(a, rank, row) {
+  const badge = row && row.querySelector('.rank');
+  if (badge) {
+    badge.textContent = rank;
+    badge.title = '游客评分排名第 ' + rank + ' 名';
+  }
+  // 原地改图钉数字，不重建 marker，已打开的图片弹窗、地图缩放和位置均保留。
+  const pin = document.getElementById('pin-' + a.num);
+  if (pin) {
+    const number = pin.querySelector('span');
+    if (number) number.textContent = rank;
+    const marker = pin.closest('.leaflet-marker-icon');
+    if (marker) marker.setAttribute('aria-label', '评分排名第 ' + rank + ' 名：' + a.name);
+  }
+}
+
+function syncListRatings() {
+  const list = $('list');
+  if (!list || !list.children.length) return;
+  const active = document.activeElement, scroll = list.scrollTop;
+  const rows = new Map(Array.from(list.children, el => [el.dataset.name, el]));
+  sortedListAttractions().forEach((a, index) => {
+    const row = rows.get(a.name);
+    if (!row) return;
+    syncRankLabels(a, index + 1, row);
+    const badge = row.querySelector('.rating'), rating = spotRating(a.name);
+    if (badge) {
+      badge.textContent = ratingLabel(a.name);
+      badge.classList.toggle('unrated', !rating);
+      badge.title = rating ? rating.count + ' 条游客评分的平均值' : '尚无游客评分';
+    }
+    // 移动原有行，保留点击/键盘事件、定位高亮、路线序号、缩略图和压力百分比。
+    if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+    // 图册使用同一套排名，已打开时也只移动现有卡片。
+    const grid = $('gGrid');
+    const card = grid && Array.from(grid.children).find(el => el.dataset.name === a.name);
+    if (card) {
+      const number = card.querySelector('.num');
+      if (number) number.textContent = index + 1;
+      if (grid.children[index] !== card) grid.insertBefore(card, grid.children[index] || null);
+    }
+  });
+  if (active && list.contains(active) && document.activeElement !== active) active.focus({preventScroll: true});
+  list.scrollTop = scroll;
+}
+
+function startRatingLink() {
+  if (window.parent === window) return; // 单独打开 HTML 时不访问应用数据。
+  let last = '';
+  const read = () => {
+    try {
+      const doc = window.parent.document;
+      const app = doc.querySelector('gradio-app');
+      const root = (app && app.shadowRoot) || doc;
+      const signal = root.querySelector('#scenic-map-ratings [data-map-ratings]');
+      const raw = signal && signal.textContent;
+      if (!raw || raw === last) return;
+      const next = JSON.parse(raw);
+      if (!next || Array.isArray(next) || typeof next !== 'object') return;
+      SPOT_RATINGS = next;
+      last = raw;
+      syncListRatings();
+    } catch (e) { /* 暂时拿不到信号时保留当前评分，下一次继续尝试。 */ }
+  };
+  read();
+  const tick = setInterval(read, 500);
+  window.addEventListener('pagehide', () => clearInterval(tick), {once: true});
+}
+
 function renderList() {
-  $('list').innerHTML = ATTRACTIONS.map(a => {
+  $('list').innerHTML = sortedListAttractions().map(a => {
     const has = !!latLngOf(a);
     const src = imgSrc(a);
     const thumb = src
@@ -1351,8 +1456,9 @@ function renderList() {
     return '<div class="item' + (has ? '' : ' pending') + (calTarget === a.name ? ' on' : '') +
              '" data-name="' + a.name + '" tabindex="0" role="button"' +
              ' aria-label="在地图上定位「' + a.name + '」">' +
-             thumb +
-             '<div><div>' + a.name + '</div>' +
+             '<span class="rank" title="游客评分排名">' + spotRank(a.name) + '</span>' + thumb +
+             '<div class="spot-title"><div>' + a.name +
+             '<span class="rating' + (spotRating(a.name) ? '' : ' unrated') + '">' + ratingLabel(a.name) + '</span></div>' +
              (has ? '' : '<div class="meta">未标定</div>') + '</div>' +
              (calibrating && calTarget === a.name ? '<div class="cal">← 点地图</div>' : '') +
            '</div>';
@@ -1375,6 +1481,8 @@ function renderList() {
   // 重建、而高亮是独立状态（切模式会重跑 renderList），两边各写一份迟早不一致。
   // 它是幂等的，重跑只是把已有的徽标文字改一下。
   applyRouteHighlight();
+  syncListRatings();
+  syncFlowDom(+$('flowRange').value);
 }
 
 function highlight(name) {
@@ -1533,7 +1641,7 @@ function matchRoute(text) {
 function renderGallery() {
   $('gCount').textContent = ATTRACTIONS.length;
 
-  $('gGrid').innerHTML = ATTRACTIONS.map(a => {
+  $('gGrid').innerHTML = sortedListAttractions().map(a => {
     const src = imgSrc(a);
     // 图挂了就只剩 CSS 给的灰底，不弹破图图标
     const pic = src
@@ -1544,7 +1652,7 @@ function renderGallery() {
              ' aria-label="查看「' + a.name + '」的照片和介绍">' + pic +
              '<div class="body">' +
                '<div class="nm"><span class="num' + (placed ? '' : ' pending') + '">' +
-                 a.num + '</span>' + a.name + '</div>' +
+                 spotRank(a.name) + '</span>' + a.name + '</div>' +
                '<div class="ds">' + a.desc + '</div>' +
              '</div></div>';
   }).join('');
@@ -1962,6 +2070,40 @@ async function loadLeaflet() {
 
 /* ---------- 启动 ---------- */
 
+function setMapFullscreenState(active) {
+  document.documentElement.classList.toggle('map-fullscreen',active);
+  const button=$('btnFullscreen');
+  button.textContent=active?'退出全屏':'⛶ 全屏';
+  button.setAttribute('aria-pressed',String(active));
+  button.setAttribute('aria-label',active?'退出地图全屏':'全屏显示地图');
+  button.title=active?'退出地图全屏':'全屏显示地图';
+  requestAnimationFrame(()=>{if(map)map.invalidateSize({animate:false});});
+}
+window.setMapFullscreenState=setMapFullscreenState;
+$('btnFullscreen').onclick=async()=>{
+  try{
+    if(window.parent!==window&&window.parent.guideMapFullscreen){
+      await window.parent.guideMapFullscreen.toggle();return;
+    }
+  }catch(error){}
+  const active=document.documentElement.classList.contains('map-fullscreen');
+  if(active){
+    try{if(document.fullscreenElement)await document.exitFullscreen();}catch(error){}
+    setMapFullscreenState(false);
+  }else{
+    setMapFullscreenState(true);
+    try{if(document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen();}catch(error){}
+  }
+};
+document.addEventListener('fullscreenchange',()=>{
+  if(window.parent===window)setMapFullscreenState(!!document.fullscreenElement);
+});
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&document.documentElement.classList.contains('map-fullscreen')){
+    event.preventDefault();$('btnFullscreen').click();
+  }
+});
+
 let locationViewRequest = 0;
 function cancelLocationView() {
   locationViewRequest++;
@@ -2025,6 +2167,7 @@ loadLeaflet().then(() => {
   renderList();
   startSizeWatchdog();
   startChatLink();
+  startRatingLink();
 
   // 开局不定位。原来这里有一句 focusOn('景点名', true) 让地图一打开就有焦点，
   // 换景区时删掉过（当时 8 个景点的 geo 全是 null，focusOn 只会走进「还没有
